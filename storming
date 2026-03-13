@@ -1,0 +1,329 @@
+
+#include <Adafruit_GFX.h>    
+#include <Adafruit_ST7789.h> 
+#include <SPI.h>
+
+// Definição dos pinos corretos para a SK Pang Rev B
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32  // Reset no pino 32 conforme o teu hardware
+#define LCD_BL     33  // Backlight no pino 33
+
+// Inicializa o objeto tft com os pinos corretos
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+
+void setup() {
+  // Configurar e ligar a luz de fundo 
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, HIGH);
+  
+
+  tft.init(240, 240);
+  
+
+  tft.setRotation(2); // Ajusta se a imagem aparecer de lado
+  tft.fillScreen(ST77XX_WHITE); // Força o ecrã a ficar branco
+  
+  // 4. Desenhar o texto de teste
+  tft.setTextColor(ST77XX_BLACK);
+  tft.setTextSize(3);
+  tft.setCursor(30, 100);
+  tft.println("TESTE LCD OK!");
+}
+
+void loop() {
+
+}
+
+.......................................................................................................................................................................................................................
+
+Código para a phase 1 teensy
+#include <FlexCAN_T4.h>
+
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> Can1;
+CAN_message_t msg;
+
+void setup() {
+  Serial.begin(115200);
+  delay(2000);
+
+  Serial.println("A iniciar Teensy CAN...");
+
+  Can1.begin();
+  Can1.setBaudRate(125000);   // tem de ser igual ao bitrate real do Raspberry
+
+  Serial.println("Teensy pronta para receber mensagens CAN");
+}
+
+void loop() {
+  if (Can1.read(msg)) {
+    Serial.println("Mensagem CAN recebida!");
+
+    Serial.print("ID: 0x");
+    Serial.println(msg.id, HEX);
+
+    Serial.print("Tamanho: ");
+    Serial.println(msg.len);
+
+    Serial.print("Bytes: ");
+    for (int i = 0; i < msg.len; i++) {
+      Serial.print(msg.buf[i]);
+      Serial.print(" ");
+    }
+    Serial.println();
+
+    Serial.print("Hex: ");
+    for (int i = 0; i < msg.len; i++) {
+      if (msg.buf[i] < 0x10) Serial.print("0");
+      Serial.print(msg.buf[i], HEX);
+      Serial.print(" ");
+    }
+    Serial.println();
+
+    Serial.print("Texto: ");
+    for (int i = 0; i < msg.len; i++) {
+      Serial.print((char)msg.buf[i]);
+    }
+    Serial.println();
+
+    Serial.println("-----------------------");
+  }
+}
+
+
+................................................................................................................................................................................................................
+
+Código da raspberry usado na phase 1
+
+import can
+
+CAN_IFACE = "can0"
+
+text = "Hello!"
+data = text.encode("ascii")   # converts text to bytes
+
+bus = can.Bus(interface="socketcan", channel=CAN_IFACE)
+
+msg = can.Message(
+    arbitration_id=0x123,
+    data=data,
+    is_extended_id=False,
+)
+
+bus.send(msg)
+print("Sent text:", text)
+print("Sent bytes:", list(data))
+
+bus.shutdown()
+
+..................................................................................................................................................................................................................
+
+
+código para a teensy phase 2 
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+
+// Configuração da tua placa SK Pang Rev B
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32  
+#define LCD_BL     33  
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+
+void setup() {
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, HIGH);
+  
+  tft.init(240, 240);
+  tft.setRotation(2); 
+  tft.fillScreen(ST77XX_BLACK); 
+
+  // --- DESENHAR "HELLO WORLD" ---
+  
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(3); 
+  tft.setCursor(25, 100); 
+  tft.println("HELLO WORLD");
+
+  // Desenhar a moldura
+  tft.drawRoundRect(10, 80, 220, 60, 10, ST77XX_WHITE); 
+
+  // --- CORREÇÃO DO ERRO AQUI ---
+  tft.setTextSize(1);
+  tft.setCursor(60, 150);
+  tft.setTextColor(ST77XX_WHITE); // Alterado de GRAY para WHITE para compilar
+  tft.println("PHASE 2: COMPLETED");
+}
+
+void loop() {
+  // Nada a fazer aqui
+}
+
+.....................................................................................................................................................................................................................
+
+Coding phase 3 teensy
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include <FlexCAN_T4.h>
+
+// Configuração do Hardware (SK Pang Rev B)
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32  
+#define LCD_BL     33  
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> can1;
+
+// Variáveis de Controlo da Fase 3
+unsigned long lastDisplayUpdate = 0;
+const unsigned long refreshInterval = 500; // Atualiza ecrã a cada 500ms
+CAN_message_t lastMsg; // Armazena a última mensagem recebida
+
+void setup() {
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, HIGH);
+  
+  tft.init(240, 240);
+  tft.setRotation(2);
+  tft.fillScreen(ST77XX_BLACK);
+
+  can1.begin();
+  can1.setBaudRate(500000);
+
+  // Layout Estático (Desenha-se apenas uma vez para poupar recursos)
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(10, 20);
+  tft.println("CAN MONITOR (PH3)");
+  tft.drawFastHLine(0, 50, 240, 0x8410);
+}
+
+void loop() {
+  CAN_message_t msg;
+
+  // 1. O Teensy recebe mensagens em tempo real (background)
+  if (can1.read(msg)) {
+    lastMsg = msg; // Guarda a mensagem mais recente para o ecrã ler depois
+  }
+
+  // 2. Mecanismo de Timer (A cada 500ms)
+  if (millis() - lastDisplayUpdate >= refreshInterval) {
+    lastDisplayUpdate = millis();
+    renderDataOnLCD(); // Renderiza os dados no LCD em vez do Serial
+  }
+}
+
+void renderDataOnLCD() {
+  // Limpa apenas a zona dos dados (Refresh Seletivo)
+  tft.fillRect(10, 70, 220, 100, ST77XX_BLACK);
+  
+  tft.setCursor(10, 80);
+  tft.setTextColor(ST77XX_YELLOW);
+  tft.print("ID: 0x");
+  tft.println(lastMsg.id, HEX);
+
+  tft.setCursor(10, 110);
+  tft.setTextColor(ST77XX_GREEN);
+  tft.print("DATA: ");
+  for (uint8_t i = 0; i < lastMsg.len; i++) {
+    tft.print(lastMsg.buf[i], HEX);
+    tft.print(" ");
+  }
+}
+
+.....................................................................................................................................................................................................................
+
+Código fase 3
+Corremos o novo script na raspberry 
+
+import can
+import time
+
+# Configura a interface a 500kbps (mesmo que o Teensy)
+bus = can.Bus(interface="socketcan", channel="can0", bitrate=500000)
+
+print("Enviando dados para o Teensy... (Ctrl+C para parar)")
+try:
+    while True:
+        # Enviando "Hello!" (H=72, e=101, l=108, l=108, o=111, !=33)
+        msg = can.Message(arbitration_id=0x123, data=[72, 101, 108, 108, 111, 33], is_extended_id=False)
+        bus.send(msg)
+        time.sleep(0.1) # Envia 10 vezes por segundo para fluxo real
+except KeyboardInterrupt:
+    bus.shutdown()
+
+.........................................................................................................................................................................................................................
+
+corremos este código no Arduino ide para a teensy fase 3
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include <FlexCAN_T4.h>
+
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32  
+#define LCD_BL     33  
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> can1;
+
+CAN_message_t lastMsg;
+unsigned long lastDisplayUpdate = 0;
+uint32_t msgCount = 0; // Contador para provar que está a receber
+
+void setup() {
+  pinMode(LCD_BL, OUTPUT);
+  digitalWrite(LCD_BL, HIGH);
+  tft.init(240, 240);
+  tft.setRotation(2);
+  tft.fillScreen(ST77XX_BLACK);
+
+  can1.begin();
+  can1.setBaudRate(500000); // Tem de ser igual à RPi
+
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(10, 20);
+  tft.println("CAN REAL-TIME (PH3)");
+  tft.drawFastHLine(0, 50, 240, 0x8410);
+}
+
+void loop() {
+  CAN_message_t msg;
+  
+  // LER TUDO o que chega no barramento (Fase 1 + Fase 3)
+  while (can1.read(msg)) {
+    lastMsg = msg;
+    msgCount++; // Se este número subir, o cabo está bom!
+  }
+
+  // ATUALIZAR LCD por timer (Evita crash do sistema)
+  if (millis() - lastDisplayUpdate >= 200) {
+    lastDisplayUpdate = millis();
+    
+    tft.fillRect(0, 60, 240, 150, ST77XX_BLACK); // Limpa área de dados
+    
+    tft.setCursor(10, 70);
+    tft.setTextColor(ST77XX_YELLOW);
+    tft.print("ID: 0x"); tft.println(lastMsg.id, HEX);
+
+    tft.setCursor(10, 100);
+    tft.setTextColor(ST77XX_CYAN);
+    tft.print("MSGs: "); tft.println(msgCount);
+
+    tft.setCursor(10, 130);
+    tft.setTextColor(ST77XX_GREEN);
+    tft.print("TEXT: ");
+    for(int i=0; i<lastMsg.len; i++) tft.print((char)lastMsg.buf[i]);
+  }
+}
+
+
