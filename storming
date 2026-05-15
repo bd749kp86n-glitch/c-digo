@@ -428,9 +428,252 @@ void loop() {
   }
 }
 
-........................................................................................................................................................
+............................................................................................................................................................................
+
+fase 5 (em processos de acabar )
 
 
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include <FlexCAN_T4.h>
+
+
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32
+#define LCD_BL     33
+#define CAN_STBY   28
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> can1;
+FlexCAN_T4<CAN2, RX_SIZE_256, TX_SIZE_16> can2;
+
+
+enum Lane : uint8_t { LANE_A = 0, LANE_B = 1 };
+
+struct TaggedFrame {
+  uint32_t id;
+  uint8_t  len;
+  uint8_t  data[8];
+  Lane     lane;
+};
+
+static constexpr size_t QSIZE = 256;       
+static constexpr size_t QMASK = QSIZE - 1;
+static TaggedFrame       g_q[QSIZE];
+static volatile uint32_t g_head = 0;       
+static volatile uint32_t g_tail = 0;       
+
+
+struct LaneState {
+  float    rpm = 0, map = 0, oilP = 0, oilT = 0, cool = 0, mat = 0;
+  uint32_t rx_count    = 0;
+  uint32_t drop_count  = 0;
+  uint32_t last_rx_ms  = 0;
+};
+static LaneState laneA, laneB;
+
+
+static constexpr uint32_t A_RPM = 500, A_MAP = 528, A_OILP = 532,
+                          A_OILT = 536, A_COOL = 548, A_MAT  = 640;
+static constexpr uint32_t B_RPM = 564, B_MAP = 592, B_OILP = 596,
+                          B_OILT = 600, B_COOL = 612, B_MAT  = 656;
+
+
+
+
+static inline bool enqueue(const CAN_message_t& msg, Lane lane) {
+  uint32_t head = g_head;
+  uint32_t next = (head + 1) & QMASK;
+  if (next == g_tail) {
+    
+    if (lane == LANE_A) laneA.drop_count++; else laneB.drop_count++;
+    return false;
+  }
+  TaggedFrame& s = g_q[head];
+  s.id   = msg.id & 0x1FFFFFFF;
+  s.len  = msg.len;
+  s.lane = lane;
+  for (uint8_t i = 0; i < msg.len && i < 8; ++i) s.data[i] = msg.buf[i];
+  g_head = next;
+  return true;
+}
+
+static inline bool dequeue(TaggedFrame& out) {
+  if (g_tail == g_head) return false;
+  out = g_q[g_tail];
+  g_tail = (g_tail + 1) & QMASK;
+  return true;
+}
+
+
+
+void onRxA(const CAN_message_t& msg) { enqueue(msg, LANE_A); }
+void onRxB(const CAN_message_t& msg) { enqueue(msg, LANE_B); }
+
+
+
+  float val;
+  uint8_t temp[4];
+  temp[0] = buf[7]; temp[1] = buf[6];
+  temp[2] = buf[5]; temp[3] = buf[4];
+  memcpy(&val, temp, 4);
+  return val;
+}
+
+static void parseFrame(const TaggedFrame& f) {
+  if (f.len < 8) return;
+  float val = decodeFloat(f.data);
+
+  LaneState& s = (f.lane == LANE_A) ? laneA : laneB;
+  s.rx_count++;
+  s.last_rx_ms = millis();
+
+  if (f.lane == LANE_A) {
+    if      (f.id == A_RPM ) s.rpm  = val;
+    else if (f.id == A_MAP ) s.map  = val;
+    else if (f.id == A_OILP) s.oilP = val / 1000.0f;
+    else if (f.id == A_OILT) s.oilT = val - 273.15f;
+    else if (f.id == A_COOL) s.cool = val - 273.15f;
+    else if (f.id == A_MAT ) s.mat  = val - 273.15f;
+  } else {
+    if      (f.id == B_RPM ) s.rpm  = val;
+    else if (f.id == B_MAP ) s.map  = val;
+    else if (f.id == B_OILP) s.oilP = val / 1000.0f;
+    else if (f.id == B_OILT) s.oilT = val - 273.15f;
+    else if (f.id == B_COOL) s.cool = val - 273.15f;
+    else if (f.id == B_MAT ) s.mat  = val - 273.15f;
+  }
+}
+
+
+
+static bool g_static_drawn = false;
+
+static void drawStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+
+  
+  tft.setTextSize(1);
+  tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK);
+  tft.setCursor(40, 4);
+  tft.print("ROTAX 912 DUAL-LANE");
+  tft.drawFastHLine(0, 16, 240, ST77XX_WHITE);
+
+
+  tft.setTextSize(2);
+  tft.setTextColor(ST77XX_GREEN, ST77XX_BLACK);
+  tft.setCursor(14, 22);  tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, ST77XX_BLACK);
+  tft.setCursor(134, 22); tft.print("LANE B");
+
+
+
+  tft.drawFastVLine(120, 20, 200, ST77XX_WHITE);
+  tft.drawFastHLine(0, 42, 240, ST77XX_WHITE);
+
+  
+  static const char* labels[] = {"RPM","MAP","OilP","OilT","Cool","MAT"};
+  tft.setTextSize(1);
+  tft.setTextColor(0x52AA, ST77XX_BLACK);   // dim gray
+  for (uint8_t i = 0; i < 6; ++i) {
+    tft.setCursor(2,   50 + i*25); tft.print(labels[i]);
+    tft.setCursor(122, 50 + i*25); tft.print(labels[i]);
+  }
+
+  
+  tft.drawFastHLine(0, 220, 240, ST77XX_WHITE);
+}
+
+static uint16_t freshColor(uint32_t age) {
+  if (age < 300)  return ST77XX_WHITE;
+  if (age < 1500) return ST77XX_YELLOW;
+  return ST77XX_RED;
+}
+
+static void drawLaneValues(uint8_t xVal, const LaneState& s, uint32_t now) {
+  char buf[16];
+  uint32_t age = (s.last_rx_ms == 0) ? 99999 : now - s.last_rx_ms;
+  uint16_t col = freshColor(age);
+
+  auto row = [&](uint8_t i, const char* fmt, float v) {
+    tft.fillRect(xVal, 50 + i*25, 90, 16, ST77XX_BLACK);
+    tft.setCursor(xVal, 50 + i*25);
+    tft.setTextSize(1);
+    tft.setTextColor(col, ST77XX_BLACK);
+    snprintf(buf, sizeof(buf), fmt, v);
+    tft.print(buf);
+  };
+
+  row(0, "%5.0f",     s.rpm);
+  row(1, "%4.0f hPa", s.map);
+  row(2, "%3.1f bar", s.oilP);
+  row(3, "%3.0f C",   s.oilT);
+  row(4, "%3.0f C",   s.cool);
+  row(5, "%3.0f C",   s.mat);
+}
+
+static void drawFooter() {
+  char buf[42];
+  tft.fillRect(0, 224, 240, 16, ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK);
+  tft.setCursor(2, 226);
+  snprintf(buf, sizeof(buf), "RX A:%lu B:%lu  DROP A:%lu B:%lu",
+           (unsigned long)laneA.rx_count, (unsigned long)laneB.rx_count,
+           (unsigned long)laneA.drop_count, (unsigned long)laneB.drop_count);
+  tft.print(buf);
+}
+
+
+
+void setup() {
+  pinMode(CAN_STBY, OUTPUT); digitalWrite(CAN_STBY, LOW);
+  pinMode(LCD_BL,   OUTPUT); digitalWrite(LCD_BL,   HIGH);
+
+  Serial.begin(115200);
+
+  tft.init(240, 240);
+  tft.setRotation(2);
+  drawStatic();
+  g_static_drawn = true;
+
+  
+  can1.begin();
+  can1.setBaudRate(125000);
+  can1.setMaxMB(16);
+  can1.enableFIFO();
+  can1.enableFIFOInterrupt();
+  can1.onReceive(onRxA);
+
+  
+  can2.begin();
+  can2.setBaudRate(125000);
+  can2.setMaxMB(16);
+  can2.enableFIFO();
+  can2.enableFIFOInterrupt();
+  can2.onReceive(onRxB);
+}
+
+void loop() {
+  can1.events();
+  can2.events();
+
+  
+  TaggedFrame f;
+  while (dequeue(f)) parseFrame(f);
+
+  static uint32_t lastDraw = 0;
+  uint32_t now = millis();
+  if (now - lastDraw >= 200) {
+    lastDraw = now;
+    drawLaneValues(50,  laneA, now);
+    drawLaneValues(170, laneB, now);
+    drawFooter();
+  }
+}
 
 
 
