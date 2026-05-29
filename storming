@@ -675,7 +675,2681 @@ void loop() {
   }
 }
 
+................................................................................................................................................................................................
 
+Fase 5 e 6 
+
+raspberry 
+import time, sys, can, struct, random
+import math
+
+# ==============================================================================
+#                                CONFIGURATION
+# ==============================================================================
+INTERFACE_LANE_A = 'can0' 
+INTERFACE_LANE_B = 'can1' 
+
+ENGINE_MODEL = "912"
+ROTAX_BASE_ID = 0x00000000 
+
+LOOP_RATE_HZ = 50
+DIVIDER_10HZ = LOOP_RATE_HZ // 10 
+DIVIDER_1HZ  = LOOP_RATE_HZ        
+
+# ==============================================================================
+#                                   CAN IDs
+# ==============================================================================
+LA_ID_RPM = 500; LA_ID_FUEL_FLOW = 524; LA_ID_MAP = 528; LA_ID_OIL_PRESS = 532
+LA_ID_OIL_TEMP = 536; LA_ID_COOLANT = 548; LA_ID_ENG_STATUS = 556
+LA_ID_EGT_1 = 628; LA_ID_EGT_2 = 630; LA_ID_EGT_3 = 632; LA_ID_EGT_4 = 636       
+LA_ID_MAT = 640
+LA_ID_AMB_TEMP = 658    
+LA_ID_TPS = 692
+LA_ID_AMBIENT = 698     
+LA_ID_ECU_VOLT = 950; LA_ID_OIL_P_COMP = 1300
+LA_ID_ENG_HRS = 1208 
+LA_SENDS_A_SENS = 1500; LA_SENDS_A_DEV = 1508; LA_SENDS_B_SENS = 1516; LA_SENDS_B_DEV = 1524
+
+LB_ID_RPM = 564; LB_ID_FUEL_FLOW = 588; LB_ID_MAP = 592; LB_ID_OIL_PRESS = 596
+LB_ID_OIL_TEMP = 600; LB_ID_COOLANT = 612; LB_ID_ENG_STATUS = 620
+LB_ID_EGT_1 = 644; LB_ID_EGT_2 = 646; LB_ID_EGT_3 = 648; LB_ID_EGT_4 = 650
+LB_ID_MAT = 656; LB_ID_AMB_TEMP = 658; LB_ID_TPS = 696; LB_ID_AMBIENT = 698
+LB_ID_ECU_VOLT = 954; LB_ID_OIL_P_COMP = 1304
+LB_ID_ENG_HRS = 1212 
+LB_SENDS_A_SENS = 1504; LB_SENDS_A_DEV = 1512; LB_SENDS_B_SENS = 1520; LB_SENDS_B_DEV = 1528
+
+NODE_ID_LANE_A = 1
+NODE_ID_LANE_B = 2
+
+DATA_TYPE_FLOAT = 2
+DATA_TYPE_BLONG = 5
+
+# ==============================================================================
+#                           BIT DEFINITIONS (MAPPING)
+# ==============================================================================
+SENSOR_MAP = 31; SENSOR_MAT = 30; SENSOR_INT_TEMP_1 = 29; SENSOR_INT_TEMP_2 = 28
+SENSOR_GEN_SEL_VOLT = 27; SENSOR_GEN_SEL_CURR = 26; SENSOR_CRANK_FAULT_1 = 25
+SENSOR_DRIVE_VOLT_2 = 24; SENSOR_BUS_VOLT = 23; SENSOR_ECU_CURR = 22
+SENSOR_BOOST_PRESS = 21; SENSOR_CRANK_FAULT_2 = 20
+
+LA_SENSOR_ENG_AMB_PRES = 16; LA_SENSOR_COOLANT_TEMP = 15
+LA_SENSOR_EGT_1 = 14; LA_SENSOR_EGT_2 = 13; LA_SENSOR_EGT_3 = 12; LA_SENSOR_EGT_4 = 11
+LA_SENSOR_DRIVE_VOLT_3 = 10; LA_SENSOR_DRIVE_VOLT_1 = 9; LA_SENSOR_THROTTLE_POS = 8
+LA_SENSOR_ENG_AMB_TEMP = 6; LA_SENSOR_KNOCK = 5
+
+LB_SENSOR_OIL_PRESS = 17; LB_SENSOR_OIL_TEMP = 16; LB_SENSOR_DRIVE_VOLT_1 = 15
+LB_SENSOR_ENG_AMB_PRES = 6
+
+DEV_INTERNAL_FLASH_ERR = 31; DEV_EXTERNAL_FLASH_ERR = 30; DEV_DRIVER_IGN_INJ = 29
+DEV_GEN_SELECT_SW = 28; DEV_ENGINE_STALL = 27; DEV_INJ_CYL_1_GRP2 = 26
+DEV_INJ_CYL_2_GRP2 = 25; DEV_INJ_CYL_3_GRP2 = 24; DEV_INJ_CYL_4_GRP2 = 23
+DEV_IGN_CYL_1_2 = 22; DEV_IGN_CYL_3_4 = 21; DEV_SPEED_LIMITING = 20
+DEV_NO_DATA_OPP_LANE = 19; DEV_WARN_LAMP_A = 18; DEV_WARN_LAMP_B = 17
+DEV_SYNCHRONIZATION = 16; DEV_INTERLANE_COM_FAIL = 15; DEV_GENERATOR_FAIL = 14
+DEV_INTERNAL_LOGGING = 13; DEV_INTERNAL_TIMER = 12; DEV_DISP_CAN_BUS = 11
+DEV_MAINT_CAN_BUS = 10; DEV_FLASH_CRC_VERIFY = 8
+DEV_INJ_CYL_1_GRP1 = 7; DEV_INJ_CYL_2_GRP1 = 6; DEV_INJ_CYL_3_GRP1 = 5
+DEV_INJ_CYL_4_GRP1 = 4; DEV_RESET_OCCURRED = 3; DEV_WASTEGATE_PCV = 2
+DEV_BOOST_RELIEF_PCV = 1; DEV_LANE_KEEPALIVE = 0
+
+# ==============================================================================
+#                               INITIALIZATION
+# ==============================================================================
+try:
+    print(f"🔌 Connecting Lane A to {INTERFACE_LANE_A}...")
+    bus_a = can.interface.Bus(channel=INTERFACE_LANE_A, interface='socketcan')
+    print(f"🔌 Connecting Lane B to {INTERFACE_LANE_B}...")
+    bus_b = can.interface.Bus(channel=INTERFACE_LANE_B, interface='socketcan')
+except Exception as e:
+    print(f"❌ Error: {e}")
+    sys.exit(1)
+
+# ==============================================================================
+#                               PHYSICS ENGINE
+# ==============================================================================
+class RotaxEngine:
+    def __init__(self):
+        self.rpm = 0.0 
+        self.map = 1013.0
+        self.oil_press = 0.0
+        self.oil_temp = 20.0
+        self.coolant = 20.0
+        self.fuel_flow = 0.0
+        self.ecu_volt = 12.1
+        self.mat = 25.0
+        self.throttle_pct = 0.0
+        self.egts = [25.0] * 4
+        
+        self.amb_temp = 25.0  
+        self.amb_press = 1.01325 # ALTERAÇÃO: Passado para escala de BAR (1013 hPa = 1.013 bar) para teste de escala
+        self.eng_hours = 145.8   
+        
+        self.direction = 1
+        self.sweep_step = 15.0 
+
+        self.bit_status_lane_in_control   = 1   
+        self.bit_status_economy_mode      = 0   
+        self.bit_status_gen_select        = 1   
+        self.bit_status_warning_lamp      = 0   
+        self.bit_status_etpu_state        = 1   
+
+        self.bit_sensor_map             = 0
+        self.bit_sensor_mat             = 0
+        self.bit_sensor_int_temp_1      = 0
+        self.bit_sensor_int_temp_2      = 0
+        self.bit_sensor_gen_sel_volt    = 0
+        self.bit_sensor_gen_sel_curr    = 0
+        self.bit_sensor_crank_fault_1   = 0
+        self.bit_sensor_drive_volt_2    = 0
+        self.bit_sensor_bus_volt        = 0
+        self.bit_sensor_ecu_curr        = 0
+        self.bit_sensor_boost_press     = 0
+        self.bit_sensor_crank_fault_2   = 0
+
+        # CORREÇÃO: Ativar os bits de validação dos sensores em falta na Lane A
+        self.bit_la_sensor_eng_amb_pres = 1  # Forçado Ativo
+        self.bit_la_sensor_coolant_temp = 0  
+        self.bit_la_sensor_egt_1        = 0
+        self.bit_la_sensor_egt_2        = 0
+        self.bit_la_sensor_egt_3        = 0
+        self.bit_la_sensor_egt_4        = 1  # Forçado Ativo para o EGT4
+        self.bit_la_sensor_drive_volt_3 = 0
+        self.bit_la_sensor_drive_volt_1 = 0
+        self.bit_la_sensor_throttle_pos = 0
+        self.bit_la_sensor_eng_amb_temp = 1  # Forçado Ativo
+        self.bit_la_sensor_knock        = 0
+
+        self.bit_lb_sensor_oil_press    = 0  
+        self.bit_lb_sensor_oil_temp     = 0
+        self.bit_lb_sensor_drive_volt_1 = 0
+        self.bit_lb_sensor_eng_amb_pres = 0  
+
+        self.bit_dev_internal_flash     = 0
+        self.bit_dev_external_flash     = 0
+        self.bit_dev_driver_ign_inj     = 0
+        self.bit_dev_gen_select_sw      = 0
+        self.bit_dev_engine_stall       = 0
+        self.bit_dev_inj_cyl_1_grp2     = 0
+        self.bit_dev_inj_cyl_2_grp2     = 0
+        self.bit_dev_inj_cyl_3_grp2     = 0
+        self.bit_dev_inj_cyl_4_grp2     = 0
+        self.bit_dev_ign_cyl_1_2        = 0
+        self.bit_dev_ign_cyl_3_4        = 0
+        self.bit_dev_speed_limiting     = 0
+        self.bit_dev_no_data_opp_lane   = 0
+        self.bit_dev_warn_lamp_a        = 0  
+        self.bit_dev_warn_lamp_b        = 0
+        self.bit_dev_synchronization    = 0
+        self.bit_dev_interlane_com_fail = 0
+        self.bit_dev_generator_fail     = 0
+        self.bit_dev_internal_logging   = 0
+        self.bit_dev_internal_timer     = 0
+        self.bit_dev_disp_can_bus       = 0
+        self.bit_dev_maint_can_bus      = 0
+        self.bit_dev_flash_crc_verify   = 0
+        self.bit_dev_inj_cyl_1_grp1     = 0
+        self.bit_dev_inj_cyl_2_grp1     = 0
+        self.bit_dev_inj_cyl_3_grp1     = 0
+        self.bit_dev_inj_cyl_4_grp1     = 0
+        self.bit_dev_reset_occurred     = 0
+        self.bit_dev_wastegate_pcv      = 0
+        self.bit_dev_boost_relief_pcv   = 0
+        self.bit_dev_lane_keepalive     = 0
+
+        self.final_eng_status_bits = 0
+        self.final_sens_bits_a = 0
+        self.final_sens_bits_b = 0
+        self.final_dev_bits_a = 0
+        self.final_dev_bits_b = 0
+        
+        self.build_bitmaps()
+
+    def build_bitmaps(self):
+        eb = 0
+        eb |= (self.bit_status_lane_in_control & 0x1) << 0
+        eb |= (self.bit_status_economy_mode & 0x1)    << 1
+        eb |= (self.bit_status_gen_select & 0x1)      << 2
+        eb |= (self.bit_status_warning_lamp & 0x3)    << 4
+        eb |= (self.bit_status_etpu_state & 0xF)      << 20
+        self.final_eng_status_bits = eb
+
+        common_sens = 0
+        if self.bit_sensor_map:           common_sens |= (1 << SENSOR_MAP)
+        if self.bit_sensor_mat:           common_sens |= (1 << SENSOR_MAT)
+        if self.bit_sensor_int_temp_1:    common_sens |= (1 << SENSOR_INT_TEMP_1)
+        if self.bit_sensor_int_temp_2:    common_sens |= (1 << SENSOR_INT_TEMP_2)
+        if self.bit_sensor_gen_sel_volt:  common_sens |= (1 << SENSOR_GEN_SEL_VOLT)
+        if self.bit_sensor_gen_sel_curr:  common_sens |= (1 << SENSOR_GEN_SEL_CURR)
+        if self.bit_sensor_crank_fault_1: common_sens |= (1 << SENSOR_CRANK_FAULT_1)
+        if self.bit_sensor_drive_volt_2:  common_sens |= (1 << SENSOR_DRIVE_VOLT_2)
+        if self.bit_sensor_bus_volt:      common_sens |= (1 << SENSOR_BUS_VOLT)
+        if self.bit_sensor_ecu_curr:      common_sens |= (1 << SENSOR_ECU_CURR)
+        if self.bit_sensor_boost_press:   common_sens |= (1 << SENSOR_BOOST_PRESS)
+        if self.bit_sensor_crank_fault_2: common_sens |= (1 << SENSOR_CRANK_FAULT_2)
+
+        sb_a = common_sens
+        if self.bit_la_sensor_eng_amb_pres: sb_a |= (1 << LA_SENSOR_ENG_AMB_PRES)
+        if self.bit_la_sensor_coolant_temp: sb_a |= (1 << LA_SENSOR_COOLANT_TEMP)
+        if self.bit_la_sensor_egt_1:        sb_a |= (1 << LA_SENSOR_EGT_1)
+        if self.bit_la_sensor_egt_2:        sb_a |= (1 << LA_SENSOR_EGT_2)
+        if self.bit_la_sensor_egt_3:        sb_a |= (1 << LA_SENSOR_EGT_3)
+        if self.bit_la_sensor_egt_4:        sb_a |= (1 << LA_SENSOR_EGT_4)
+        if self.bit_la_sensor_drive_volt_3: sb_a |= (1 << LA_SENSOR_DRIVE_VOLT_3)
+        if self.bit_la_sensor_drive_volt_1: sb_a |= (1 << LA_SENSOR_DRIVE_VOLT_1)
+        if self.bit_la_sensor_throttle_pos: sb_a |= (1 << LA_SENSOR_THROTTLE_POS)
+        if self.bit_la_sensor_eng_amb_temp: sb_a |= (1 << LA_SENSOR_ENG_AMB_TEMP)
+        if self.bit_la_sensor_knock:        sb_a |= (1 << LA_SENSOR_KNOCK)
+        self.final_sens_bits_a = sb_a
+
+        sb_b = common_sens
+        if self.bit_lb_sensor_oil_press:    sb_b |= (1 << LB_SENSOR_OIL_PRESS)
+        if self.bit_lb_sensor_oil_temp:     sb_b |= (1 << LB_SENSOR_OIL_TEMP)
+        if self.bit_lb_sensor_drive_volt_1: sb_b |= (1 << LB_SENSOR_DRIVE_VOLT_1)
+        if self.bit_lb_sensor_eng_amb_pres: sb_b |= (1 << LB_SENSOR_ENG_AMB_PRES)
+        self.final_sens_bits_b = sb_b
+
+        db = 0
+        if self.bit_dev_internal_flash:     db |= (1 << DEV_INTERNAL_FLASH_ERR)
+        if self.bit_dev_external_flash:     db |= (1 << DEV_EXTERNAL_FLASH_ERR)
+        if self.bit_dev_driver_ign_inj:     db |= (1 << DEV_DRIVER_IGN_INJ)
+        if self.bit_dev_gen_select_sw:      db |= (1 << DEV_GEN_SELECT_SW)
+        if self.bit_dev_engine_stall:       db |= (1 << DEV_ENGINE_STALL)
+        if self.bit_dev_inj_cyl_1_grp2:     db |= (1 << DEV_INJ_CYL_1_GRP2)
+        if self.bit_dev_inj_cyl_2_grp2:     db |= (1 << DEV_INJ_CYL_2_GRP2)
+        if self.bit_dev_inj_cyl_3_grp2:     db |= (1 << DEV_INJ_CYL_3_GRP2)
+        if self.bit_dev_inj_cyl_4_grp2:     db |= (1 << DEV_INJ_CYL_4_GRP2)
+        if self.bit_dev_ign_cyl_1_2:        db |= (1 << DEV_IGN_CYL_1_2)
+        if self.bit_dev_ign_cyl_3_4:        db |= (1 << DEV_IGN_CYL_3_4)
+        if self.bit_dev_speed_limiting:     db |= (1 << DEV_SPEED_LIMITING)
+        if self.bit_dev_no_data_opp_lane:   db |= (1 << DEV_NO_DATA_OPP_LANE)
+        if self.bit_dev_warn_lamp_a:        db |= (1 << DEV_WARN_LAMP_A)
+        if self.bit_dev_warn_lamp_b:        db |= (1 << DEV_WARN_LAMP_B)
+        if self.bit_dev_synchronization:    db |= (1 << DEV_SYNCHRONIZATION)
+        if self.bit_dev_interlane_com_fail: db |= (1 << DEV_INTERLANE_COM_FAIL)
+        if self.bit_dev_generator_fail:     db |= (1 << DEV_GENERATOR_FAIL)
+        if self.bit_dev_internal_logging:   db |= (1 << DEV_INTERNAL_LOGGING)
+        if self.bit_dev_internal_timer:     db |= (1 << DEV_INTERNAL_TIMER)
+        if self.bit_dev_disp_can_bus:       db |= (1 << DEV_DISP_CAN_BUS)
+        if self.bit_dev_maint_can_bus:      db |= (1 << DEV_MAINT_CAN_BUS)
+        if self.bit_dev_flash_crc_verify:   db |= (1 << DEV_FLASH_CRC_VERIFY)
+        if self.bit_dev_inj_cyl_1_grp1:     db |= (1 << DEV_INJ_CYL_1_GRP1)
+        if self.bit_dev_inj_cyl_2_grp1:     db |= (1 << DEV_INJ_CYL_2_GRP1)
+        if self.bit_dev_inj_cyl_3_grp1:     db |= (1 << DEV_INJ_CYL_3_GRP1)
+        if self.bit_dev_inj_cyl_4_grp1:     db |= (1 << DEV_INJ_CYL_4_GRP1)
+        if self.bit_dev_reset_occurred:     db |= (1 << DEV_RESET_OCCURRED)
+        if self.bit_dev_wastegate_pcv:      db |= (1 << DEV_WASTEGATE_PCV)
+        if self.bit_dev_boost_relief_pcv:   db |= (1 << DEV_BOOST_RELIEF_PCV)
+        if self.bit_dev_lane_keepalive:     db |= (1 << DEV_LANE_KEEPALIVE)
+        
+        self.final_dev_bits_a = db
+        self.final_dev_bits_b = db
+
+    def update_physics(self):
+        self.rpm += (self.sweep_step * self.direction)
+        if self.rpm >= 5800: 
+            self.rpm = 5800
+            self.direction = -1
+        elif self.rpm <= 0: 
+            self.rpm = 0
+            self.direction = 1
+
+        if self.rpm > 1000:
+            load_factor = (self.rpm - 1000) / (5800 - 1000)
+            self.throttle_pct = load_factor * 100.0
+            self.map = 350.0 + (700.0 * load_factor) + random.uniform(-5, 5) 
+            self.oil_press = 2000.0 + (3000.0 * load_factor) + random.uniform(-20, 20) 
+            self.fuel_flow = 2.0 + (25.0 * (load_factor ** 1.5)) 
+            self.ecu_volt = 13.8 + random.uniform(-0.1, 0.1)
+            self.eng_hours += (1.0 / (LOOP_RATE_HZ * 3600.0))
+        else:
+            self.throttle_pct = 0
+            self.map = 1013.0
+            self.oil_press = 0.0
+            self.fuel_flow = 0.0
+            self.ecu_volt = 12.1
+        
+        target_oil_t = 70.0 + (45.0 * (self.rpm/5800.0)) 
+        self.oil_temp += (target_oil_t - self.oil_temp) * 0.05
+        
+        target_cool = 75.0 + (30.0 * (self.rpm/5800.0)) 
+        self.coolant += (target_cool - self.coolant) * 0.05
+        
+        self.mat = 25.0 + (20.0 * (self.rpm/5800.0)) + random.uniform(-0.5, 0.5)
+
+        for i in range(4):
+            target_egt = 450.0 + (400.0 * (self.rpm/5800.0)) + random.uniform(-10, 10)
+            self.egts[i] += (target_egt - self.egts[i]) * 0.2
+
+        self.amb_press += random.uniform(-0.0001, 0.0001)
+        self.amb_temp += random.uniform(-0.01, 0.01)
+
+        if self.rpm <= 0:
+            self.bit_status_etpu_state = 1
+        elif self.rpm < 500:
+            self.bit_status_etpu_state = 2
+        elif self.rpm < 1200:
+            self.bit_status_etpu_state = 3
+        else:
+            self.bit_status_etpu_state = 4
+
+        if 2500 < self.rpm < 4500 and self.throttle_pct < 60:
+            self.bit_status_economy_mode = 1
+        else:
+            self.bit_status_economy_mode = 0
+
+        self.build_bitmaps()
+
+
+# ==============================================================================
+#                               MAIN
+# ==============================================================================
+engine = RotaxEngine()
+msg_counter = 0
+
+print(f"✅ Rotax DYNAMIC Simulator Ready!")
+
+def send_can(can_id, value, node_id, dtype, force_invalid=False):
+    global msg_counter
+    final_id = ROTAX_BASE_ID + can_id
+    header = [node_id, dtype, 0, msg_counter]
+    payload = []
+    
+    if force_invalid:
+        payload = header + [0xFF, 0xFF, 0xFF, 0xFF]
+    elif dtype == DATA_TYPE_FLOAT:
+        payload = header + list(struct.pack('>f', float(value)))
+    elif dtype == DATA_TYPE_BLONG: 
+        payload = header + list(struct.pack('>I', int(value)))
+    
+    msg = can.Message(arbitration_id=final_id, data=payload, is_extended_id=True)
+    try:
+        if node_id == NODE_ID_LANE_A: bus_a.send(msg)
+        elif node_id == NODE_ID_LANE_B: bus_b.send(msg)
+    except can.CanError: pass
+
+loop_count = 0
+
+while True:
+    try:
+        engine.update_physics()
+        msg_counter = (msg_counter + 1) % 256
+        loop_count += 1
+        
+        # --- 10 Hz DATA (Sensors) ---
+        if loop_count % DIVIDER_10HZ == 0:
+            
+            offset_rpm = random.uniform(-5, 5)
+            offset_press = random.uniform(-0.01, 0.01)
+            offset_temp = random.uniform(-0.5, 0.5)
+
+            # ==================== LANE A TRANSMISSION ====================
+            send_can(LA_ID_RPM, engine.rpm, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_MAP, engine.map, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_OIL_PRESS, engine.oil_press, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_FUEL_FLOW, engine.fuel_flow, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_TPS, engine.throttle_pct, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_ECU_VOLT, engine.ecu_volt, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_OIL_TEMP, engine.oil_temp + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_COOLANT, engine.coolant + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_MAT, engine.mat + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_EGT_1, engine.egts[0] + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_EGT_2, engine.egts[1] + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_EGT_3, engine.egts[2] + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_EGT_4, engine.egts[3] + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            
+            send_can(LA_ID_AMB_TEMP, engine.amb_temp + 273.15, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_AMBIENT, engine.amb_press, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+            send_can(LA_ID_ENG_HRS, engine.eng_hours, NODE_ID_LANE_A, DATA_TYPE_FLOAT)
+
+            # ==================== LANE B TRANSMISSION ====================
+            send_can(LB_ID_RPM, engine.rpm + offset_rpm, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_MAP, engine.map + (offset_press*1000), NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_OIL_PRESS, engine.oil_press + (offset_press*10000), NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_FUEL_FLOW, engine.fuel_flow + random.uniform(-0.1, 0.1), NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_TPS, engine.throttle_pct, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_ECU_VOLT, engine.ecu_volt + random.uniform(-0.05, 0.05), NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_OIL_TEMP, engine.oil_temp + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_COOLANT, engine.coolant + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_MAT, engine.mat + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_EGT_1, engine.egts[0] + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_EGT_2, engine.egts[1] + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_EGT_3, engine.egts[2] + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_EGT_4, engine.egts[3] + 273.15 + offset_temp, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            
+            send_can(LB_ID_AMB_TEMP, engine.amb_temp + 273.15, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_AMBIENT, engine.amb_press, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+            send_can(LB_ID_ENG_HRS, engine.eng_hours, NODE_ID_LANE_B, DATA_TYPE_FLOAT)
+
+        # --- 1 Hz DATA (Diagnostics Originais com os novos bits ativos) ---
+        if loop_count % DIVIDER_1HZ == 0:
+            # Lane A Status & Diagnostics
+            send_can(LA_ID_ENG_STATUS, engine.final_eng_status_bits, NODE_ID_LANE_A, DATA_TYPE_BLONG)
+            send_can(LA_SENDS_A_SENS,  engine.final_sens_bits_a,     NODE_ID_LANE_A, DATA_TYPE_BLONG) 
+            send_can(LA_SENDS_A_DEV,   engine.final_dev_bits_a,      NODE_ID_LANE_A, DATA_TYPE_BLONG) 
+            send_can(LA_SENDS_B_SENS,  engine.final_sens_bits_b,     NODE_ID_LANE_A, DATA_TYPE_BLONG) 
+            send_can(LA_SENDS_B_DEV,   engine.final_dev_bits_b,      NODE_ID_LANE_A, DATA_TYPE_BLONG) 
+
+            # Lane B Status & Diagnostics
+            send_can(LB_ID_ENG_STATUS, engine.final_eng_status_bits, NODE_ID_LANE_B, DATA_TYPE_BLONG)
+            send_can(LB_SENDS_B_SENS,  engine.final_sens_bits_b,     NODE_ID_LANE_B, DATA_TYPE_BLONG) 
+            send_can(LB_SENDS_B_DEV,   engine.final_dev_bits_b,      NODE_ID_LANE_B, DATA_TYPE_BLONG) 
+            send_can(LB_SENDS_A_SENS,  engine.final_sens_bits_a,     NODE_ID_LANE_B, DATA_TYPE_BLONG) 
+            send_can(LB_SENDS_A_DEV,   engine.final_dev_bits_a,      NODE_ID_LANE_B, DATA_TYPE_BLONG) 
+
+        # Terminal Output
+        if loop_count % DIVIDER_10HZ == 0:
+            sys.stdout.write("\033[K")
+            print(f"RPM:{int(engine.rpm)} | AMB:{engine.amb_press:.3f} BAR | HRS:{engine.eng_hours:.2f}h", end='\r') 
+            sys.stdout.flush()
+
+        time.sleep(1.0 / LOOP_RATE_HZ)
+
+    except KeyboardInterrupt:
+        print("\nSaindo...")
+        break
+
+teensy 
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include <FlexCAN_T4.h>
+
+// ---------- Pins ----------
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32
+#define LCD_BL     33
+#define CAN_STBY   28
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> can1;
+FlexCAN_T4<CAN2, RX_SIZE_256, TX_SIZE_16> can2;
+
+static constexpr uint8_t  NODE_LANE_A = 1;
+static constexpr uint8_t  NODE_LANE_B = 2;
+static constexpr uint8_t  DTYPE_FLOAT = 2;
+static constexpr uint8_t  DTYPE_BLONG = 5;
+static constexpr uint8_t  DTYPE_ULONG = 4;
+static constexpr uint32_t INVALID_RAW = 0xFFFFFFFF;
+
+static constexpr uint32_t A_RPM=500, A_FUEL=524, A_MAP=528, A_OILP=532,
+                          A_OILT=536, A_COOL=548, A_STATUS=556,
+                          A_EGT1=628, A_EGT2=630, A_EGT3=632, A_EGT4=634,
+                          A_MAT=640, A_AMB_T=642, A_TPS=692, A_AMB_P=694,
+                          A_ECU_V=950, A_OILP_COMP=1300,
+                          A_BOOST=1302, A_AIRFLOW=1308,
+                          A_BOOST_ERR=1312, A_WG_POS=1316,
+                          A_ENG_HRS=1208, A_ECU_HRS=1216,
+                          A_SENS_A=1500, A_DEV_A=1508,
+                          A_SENS_B=1516, A_DEV_B=1524;
+
+static constexpr uint32_t B_RPM=564, B_FUEL=588, B_MAP=592, B_OILP=596,
+                          B_OILT=600, B_COOL=612, B_STATUS=620,
+                          B_EGT1=644, B_EGT2=646, B_EGT3=648, B_EGT4=650,
+                          B_MAT=656, B_AMB_T=658, B_TPS=696, B_AMB_P=698,
+                          B_ECU_V=954, B_OILP_COMP=1304,
+                          B_BOOST=1306, B_AIRFLOW=1320,
+                          B_BOOST_ERR=1324, B_WG_POS=1328,
+                          B_ENG_HRS=1212, B_ECU_HRS=1220,
+                          B_SENS_A=1504, B_DEV_A=1512,
+                          B_SENS_B=1520, B_DEV_B=1528;
+
+#define S_MAP             31
+#define S_MAT             30
+#define S_INT_TEMP_1      29
+#define S_INT_TEMP_2      28
+#define S_GEN_SEL_VOLT    27
+#define S_GEN_SEL_CURR    26
+#define S_CRANK_FAULT_1   25
+#define S_DRIVE_VOLT_2    24
+#define S_BUS_VOLT        23
+#define S_ECU_CURR        22
+#define S_BOOST_PRESS     21
+#define S_CRANK_FAULT_2   20
+
+#define SA_ENG_AMB_PRES   16
+#define SA_COOLANT_TEMP   15
+#define SA_EGT_1          14
+#define SA_EGT_2          13
+#define SA_EGT_3          12
+#define SA_EGT_4          11
+#define SA_DRIVE_VOLT_3   10
+#define SA_DRIVE_VOLT_1    9
+#define SA_THROTTLE_POS    8
+#define SA_ENG_AMB_TEMP    6
+#define SA_KNOCK           5
+
+#define SB_OIL_PRESS      17
+#define SB_OIL_TEMP       16
+#define SB_DRIVE_VOLT_1   15
+#define SB_ENG_AMB_PRES    6
+
+#define D_INTERNAL_FLASH    31
+#define D_EXTERNAL_FLASH    30
+#define D_DRIVER_IGN_INJ    29
+#define D_GEN_SELECT_SW     28
+#define D_ENGINE_STALL      27
+#define D_INJ_CYL_1_GRP2    26
+#define D_INJ_CYL_2_GRP2    25
+#define D_INJ_CYL_3_GRP2    24
+#define D_INJ_CYL_4_GRP2    23
+#define D_IGN_CYL_1_2       22
+#define D_IGN_CYL_3_4       21
+#define D_SPEED_LIMITING    20
+#define D_NO_DATA_OPP_LANE  19
+#define D_WARN_LAMP_A       18
+#define D_WARN_LAMP_B       17
+#define D_SYNCHRONIZATION   16
+#define D_INTERLANE_FAIL    15
+#define D_GENERATOR_FAIL    14
+#define D_INTERNAL_LOG      13
+#define D_INTERNAL_TIMER    12
+#define D_DISP_CAN_BUS      11
+#define D_MAINT_CAN_BUS     10
+#define D_FLASH_CRC          8
+#define D_INJ_CYL_1_GRP1     7
+#define D_INJ_CYL_2_GRP1     6
+#define D_INJ_CYL_3_GRP1     5
+#define D_INJ_CYL_4_GRP1     4
+#define D_RESET_OCCURRED     3
+#define D_WASTEGATE_PCV      2
+#define D_BOOST_RELIEF_PCV   1
+#define D_LANE_KEEPALIVE     0
+
+enum Lane : uint8_t { LANE_A = 0, LANE_B = 1 };
+
+struct TaggedFrame {
+  uint32_t id;
+  uint8_t  len;
+  uint8_t  data[8];
+  Lane     lane;
+};
+
+static constexpr size_t QSIZE = 256;
+static constexpr size_t QMASK = QSIZE - 1;
+static TaggedFrame       g_q[QSIZE];
+static volatile uint32_t g_head = 0;
+static volatile uint32_t g_tail = 0;
+
+struct LaneState {
+  float rpm = NAN, map = NAN, oilP = NAN, oilT = NAN, cool = NAN;
+  float mat = NAN, fuel = NAN, tps = NAN, ecu_v = NAN;
+  float amb_p = NAN, amb_t = NAN;
+  float egt[4] = {NAN, NAN, NAN, NAN};
+  float boost = NAN, airflow = NAN;
+  float eng_hours = NAN, ecu_hours = NAN;
+
+  uint32_t eng_status = 0;
+  uint32_t sens_a_bits = 0, sens_b_bits = 0;
+  uint32_t dev_a_bits  = 0, dev_b_bits  = 0;
+
+  uint32_t rx_count    = 0;
+  uint32_t drop_count  = 0;
+  uint32_t last_rx_ms  = 0;
+};
+static LaneState laneA, laneB;
+
+static inline bool enqueue(const CAN_message_t& msg, Lane lane) {
+  uint32_t head = g_head;
+  uint32_t next = (head + 1) & QMASK;
+  if (next == g_tail) {
+    if (lane == LANE_A) laneA.drop_count++; else laneB.drop_count++;
+    return false;
+  }
+  TaggedFrame& s = g_q[head];
+  s.id   = msg.id & 0x1FFFFFFF;   
+  s.len  = msg.len;
+  s.lane = lane;
+  for (uint8_t i = 0; i < msg.len && i < 8; ++i) s.data[i] = msg.buf[i];
+  g_head = next;
+  return true;
+}
+
+static inline bool dequeue(TaggedFrame& out) {
+  if (g_tail == g_head) return false;
+  out = g_q[g_tail];
+  g_tail = (g_tail + 1) & QMASK;
+  return true;
+}
+
+void onRxA(const CAN_message_t& msg) { enqueue(msg, LANE_A); }
+void onRxB(const CAN_message_t& msg) { enqueue(msg, LANE_B); }
+
+static inline uint32_t readRawBE(const uint8_t* b) {
+  return ((uint32_t)b[4] << 24) | ((uint32_t)b[5] << 16)
+       | ((uint32_t)b[6] <<  8) |  (uint32_t)b[7];
+}
+
+static inline uint32_t readRawLE(const uint8_t* b) {
+  return ((uint32_t)b[7] << 24) | ((uint32_t)b[6] << 16)
+       | ((uint32_t)b[5] <<  8) |  (uint32_t)b[4];
+}
+
+static inline float rawToFloat(uint32_t raw) {
+  float f; memcpy(&f, &raw, 4); return f;
+}
+
+static void parseFrame(const TaggedFrame& f) {
+  if (f.len < 8) return;
+
+  uint8_t  dtype = f.data[1];
+  
+  // Lê em Big-Endian e guarda alternativo em Little-Endian
+  uint32_t rawBE = readRawBE(f.data);
+  uint32_t rawLE = readRawLE(f.data);
+
+  // Incrementa contadores de receção baseados na porta física para o footer
+  if (f.lane == LANE_A) {
+    laneA.rx_count++;
+    laneA.last_rx_ms = millis();
+  } else {
+    laneB.rx_count++;
+    laneB.last_rx_ms = millis();
+  }
+
+  // --- TRATAMENTO DE BITMAPS (STATUS E FALHAS) ---
+  if (dtype == DTYPE_BLONG || dtype == DTYPE_ULONG) {
+    uint32_t raw = (rawBE != 0) ? rawBE : rawLE;
+    switch (f.id) {
+      // LANE A
+      case A_STATUS: laneA.eng_status  = raw; break;
+      case A_SENS_A: laneA.sens_a_bits = raw; break;
+      case A_SENS_B: laneA.sens_b_bits = raw; break;
+      case A_DEV_A:  laneA.dev_a_bits  = raw; break;
+      case A_DEV_B:  laneA.dev_b_bits  = raw; break;
+      // LANE B
+      case B_STATUS: laneB.eng_status  = raw; break;
+      case B_SENS_A: laneB.sens_a_bits = raw; break;
+      case B_SENS_B: laneB.sens_b_bits = raw; break;
+      case B_DEV_A:  laneB.dev_a_bits  = raw; break;
+      case B_DEV_B:  laneB.dev_b_bits  = raw; break;
+    }
+    return;
+  }
+
+  if (dtype != DTYPE_FLOAT) return;
+
+  // --- TRATAMENTO DE FLOATS (SENSORES) ---
+  float val = (rawBE == INVALID_RAW) ? NAN : rawToFloat(rawBE);
+  if (isnan(val) || val > 150000.0f || val < -100000.0f) {
+    val = (rawLE == INVALID_RAW) ? NAN : rawToFloat(rawLE);
+  }
+
+  // Lambda para converter Kelvin para Celsius (se já vier em Celsius < 200, preserva)
+  auto K2C = [](float k) { 
+    if (isnan(k)) return NAN;
+    return (k > 200.0f) ? (k - 273.15f) : k; 
+  };
+
+  // Lambda para converter mbar para Bar (se já vier em Bar < 50, preserva)
+  auto P2BAR = [](float p) {
+    if (isnan(p)) return NAN;
+    return (p > 50.0f) ? (p / 1000.0f) : p;
+  };
+
+  // O switch mapeia de forma absoluta o ID escrevendo DIRETAMENTE na lane correspondente, 
+  // impedindo a 100% que os valores de ambas as lanes se tornem iguais ou espelhados.
+  switch (f.id) {
+    // ==================== LANE A ====================
+    case A_RPM:        laneA.rpm       = val; break;
+    case A_MAP:        laneA.map       = val; break;
+    case A_OILP:       laneA.oilP      = P2BAR(val); break;
+    case A_OILT:       laneA.oilT      = K2C(val); break;
+    case A_COOL:       laneA.cool      = K2C(val); break;
+    case A_MAT:        laneA.mat       = K2C(val); break;
+    case A_AMB_T:      laneA.amb_t     = K2C(val); break;
+    case A_AMB_P:      laneA.amb_p     = val; break;
+    case A_FUEL:       laneA.fuel      = val; break;
+    case A_TPS:        laneA.tps       = val; break;
+    case A_ECU_V:      laneA.ecu_v     = val; break;
+    case A_EGT1:       laneA.egt[0]    = K2C(val); break;
+    case A_EGT2:       laneA.egt[1]    = K2C(val); break;
+    case A_EGT3:       laneA.egt[2]    = K2C(val); break;
+    case A_EGT4:       laneA.egt[3]    = K2C(val); break; 
+    case A_BOOST:      laneA.boost     = val; break;
+    case A_AIRFLOW:    laneA.airflow   = val; break;
+    case A_ENG_HRS:    laneA.eng_hours = val; break;
+    case A_ECU_HRS:    laneA.ecu_hours = val; break;
+
+    // ==================== LANE B ====================
+    case B_RPM:        laneB.rpm       = val; break;
+    case B_MAP:        laneB.map       = val; break;
+    case B_OILP:       laneB.oilP      = P2BAR(val); break;
+    case B_OILT:       laneB.oilT      = K2C(val); break;
+    case B_COOL:       laneB.cool      = K2C(val); break;
+    case B_MAT:        laneB.mat       = K2C(val); break;
+    case B_AMB_T:      laneB.amb_t     = K2C(val); break;
+    case B_AMB_P:      laneB.amb_p     = val; break;
+    case B_FUEL:       laneB.fuel      = val; break;
+    case B_TPS:        laneB.tps       = val; break;
+    case B_ECU_V:      laneB.ecu_v     = val; break;
+    case B_EGT1:       laneB.egt[0]    = K2C(val); break;
+    case B_EGT2:       laneB.egt[1]    = K2C(val); break;
+    case B_EGT3:       laneB.egt[2]    = K2C(val); break;
+    case B_EGT4:       laneB.egt[3]    = K2C(val); break; 
+    case B_BOOST:      laneB.boost     = val; break;
+    case B_AIRFLOW:    laneB.airflow   = val; break;
+    case B_ENG_HRS:    laneB.eng_hours = val; break;
+    case B_ECU_HRS:    laneB.ecu_hours = val; break;
+  }
+}
+
+static constexpr uint16_t COL_RED   = ST77XX_RED;
+static constexpr uint16_t COL_AMBER = 0xFD20;   
+static constexpr uint16_t COL_GREEN = ST77XX_GREEN;
+static constexpr uint16_t COL_WHITE = ST77XX_WHITE;
+static constexpr uint16_t COL_DIM   = 0x52AA;
+
+static uint16_t colRPM(float v) {
+  if (isnan(v))                  return COL_WHITE;
+  if (v < 1500 || v > 5800)      return COL_RED;
+  if (v < 1800 || v > 5500)      return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colMAP(float v) {     
+  if (isnan(v))                  return COL_WHITE;
+  if (v > 1150)                  return COL_RED;
+  if (v < 200 || v > 1100)       return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colOilP(float bar) {
+  if (isnan(bar))                return COL_WHITE;
+  if (bar < 1.5f || bar > 7.0f)  return COL_RED;
+  if (bar < 3.0f || bar > 5.0f)  return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colOilT(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 130)                   return COL_RED;
+  if (c < 50  || c > 110)        return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colCool(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 120)                   return COL_RED;
+  if (c < 50  || c > 110)        return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colMAT(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 65)                    return COL_RED;
+  if (c < -25 || c > 40)         return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colEGT(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 950)                   return COL_RED;
+  if (c > 900)                   return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colTPS(float pct) {
+  if (isnan(pct))                return COL_WHITE;
+  if (pct > 100)                 return COL_RED;
+  if (pct < 12)                  return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colFuel(float lph) {
+  if (isnan(lph))                return COL_WHITE;
+  if (lph > 30)                  return COL_RED;
+  if (lph > 25)                  return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colECUv(float v) {
+  if (isnan(v))                  return COL_WHITE;
+  if (v < 10 || v > 15)          return COL_RED;
+  if (v < 12)                    return COL_AMBER;
+  return COL_GREEN;
+}
+
+static inline bool    estLaneInControl(uint32_t b) { return  b        & 0x1; }
+static inline bool    estEcoMode(uint32_t b)       { return (b >> 1)  & 0x1; }
+static inline bool    estGenSelectB(uint32_t b)    { return (b >> 2)  & 0x1; }
+static inline uint8_t estWarnLamp(uint32_t b)      { return (b >> 4)  & 0x3; }
+static inline uint8_t estKnockState(uint32_t b)    { return (b >> 8)  & 0x3; }
+static inline uint8_t estEtpuState(uint32_t b)     { return (b >> 20) & 0xF; }
+
+static uint8_t  s_view    = 0;     
+static uint32_t s_lastBtn = 0;
+
+static void printValC(uint8_t x, uint8_t y, uint16_t col,
+                      const char* fmt, float v) {
+  char buf[20];
+  tft.fillRect(x, y, 100, 12, ST77XX_BLACK);
+  tft.setCursor(x, y);
+  tft.setTextSize(1);
+  tft.setTextColor(col, ST77XX_BLACK);
+  if (isnan(v)) tft.print("  --");
+  else { snprintf(buf, sizeof(buf), fmt, v); tft.print(buf); }
+}
+
+static void drawHeader(const char* title) {
+  tft.fillRect(0, 0, 240, 18, ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_WHITE, ST77XX_BLACK);
+  tft.setCursor(40, 4);
+  tft.print(title);
+  tft.drawFastHLine(0, 16, 240, COL_WHITE);
+}
+
+static void drawMainStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawHeader("ROTAX i-SERIES PILOT DISP");
+
+  tft.setTextSize(2);
+  tft.setTextColor(COL_GREEN, ST77XX_BLACK);
+  tft.setCursor(14, 22);  tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, ST77XX_BLACK);
+  tft.setCursor(134, 22); tft.print("LANE B");
+
+  tft.drawFastVLine(120, 20, 200, COL_WHITE);
+  tft.drawFastHLine(0, 42, 240, COL_WHITE);
+
+  static const char* labels[] = {
+    "RPM", "MAP", "OilP", "OilT", "Cool", "MAT", "FF", "TPS"
+  };
+  tft.setTextSize(1);
+  tft.setTextColor(COL_DIM, ST77XX_BLACK);
+  for (uint8_t i = 0; i < 8; ++i) {
+    tft.setCursor(2,   50 + i*20); tft.print(labels[i]);
+    tft.setCursor(122, 50 + i*20); tft.print(labels[i]);
+  }
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawMainLane(uint8_t xVal, const LaneState& s) {
+  printValC(xVal, 50,  colRPM(s.rpm),  "%5.0f",     s.rpm);
+  printValC(xVal, 70,  colMAP(s.map),  "%4.0f hPa", s.map);
+  printValC(xVal, 90,  colOilP(s.oilP),"%3.1f bar", s.oilP);
+  printValC(xVal, 110, colOilT(s.oilT),"%3.0f C",   s.oilT);
+  printValC(xVal, 130, colCool(s.cool),"%3.0f C",   s.cool);
+  printValC(xVal, 150, colMAT(s.mat),  "%3.0f C",   s.mat);
+  printValC(xVal, 170, colFuel(s.fuel),"%3.1f L/h", s.fuel);
+  printValC(xVal, 190, colTPS(s.tps),  "%3.0f %%",  s.tps);
+}
+
+static void drawEgtStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawHeader("EGT  /  AUXILIARY");
+
+  tft.setTextSize(1);
+  tft.setTextColor(COL_GREEN, ST77XX_BLACK);
+  tft.setCursor(14, 22);  tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, ST77XX_BLACK);
+  tft.setCursor(134, 22); tft.print("LANE B");
+
+  tft.drawFastVLine(120, 20, 200, COL_WHITE);
+  tft.drawFastHLine(0, 36, 240, COL_WHITE);
+
+  static const char* labels[] = {
+    "EGT1","EGT2","EGT3","EGT4","Amb P","Amb T","ECU V","EngHr"
+  };
+  tft.setTextColor(COL_DIM, ST77XX_BLACK);
+  for (uint8_t i = 0; i < 8; ++i) {
+    tft.setCursor(2,   44 + i*22); tft.print(labels[i]);
+    tft.setCursor(122, 44 + i*22); tft.print(labels[i]);
+  }
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawEgtLane(uint8_t xVal, const LaneState& s) {
+  printValC(xVal, 44,  colEGT(s.egt[0]), "%4.0f C",   s.egt[0]);
+  printValC(xVal, 66,  colEGT(s.egt[1]), "%4.0f C",   s.egt[1]);
+  printValC(xVal, 88,  colEGT(s.egt[2]), "%4.0f C",   s.egt[2]);
+  printValC(xVal, 110, colEGT(s.egt[3]), "%4.0f C",   s.egt[3]);
+  printValC(xVal, 132, COL_WHITE,        "%4.0f hPa", s.amb_p);
+  printValC(xVal, 154, COL_WHITE,        "%4.0f C",   s.amb_t);
+  printValC(xVal, 176, colECUv(s.ecu_v), "%4.1f V",   s.ecu_v);
+  printValC(xVal, 198, COL_WHITE,        "%5.1f h",   s.eng_hours);
+}
+
+static const char* sensorLabel(uint8_t bit, bool isLaneA) {
+  switch (bit) {
+    case S_MAP:           return "MAP sensor";
+    case S_MAT:           return "MAT sensor";
+    case S_INT_TEMP_1:    return "Int Temp 1";
+    case S_INT_TEMP_2:    return "Int Temp 2";
+    case S_GEN_SEL_VOLT:  return "Gen Sel Voltage";
+    case S_GEN_SEL_CURR:  return "Gen Sel Current";
+    case S_CRANK_FAULT_1: return "Crank Sensor 1";
+    case S_DRIVE_VOLT_2:  return "Drive Voltage 2";
+    case S_BUS_VOLT:      return "Bus Voltage";
+    case S_ECU_CURR:      return "ECU Current";
+    case S_BOOST_PRESS:   return "Boost Pressure";
+    case S_CRANK_FAULT_2: return "Crank Sensor 2";
+  }
+  if (isLaneA) {
+    switch (bit) {
+      case SA_ENG_AMB_PRES: return "Eng Amb Press (A)";
+      case SA_COOLANT_TEMP: return "Coolant Temp";
+      case SA_EGT_1:        return "EGT Cyl 1";
+      case SA_EGT_2:        return "EGT Cyl 2";
+      case SA_EGT_3:        return "EGT Cyl 3";
+      case SA_EGT_4:        return "EGT Cyl 4";
+      case SA_DRIVE_VOLT_3: return "Drive Volt 3 (A)";
+      case SA_DRIVE_VOLT_1: return "Drive Volt 1 (A)";
+      case SA_THROTTLE_POS: return "Throttle Pos";
+      case SA_ENG_AMB_TEMP: return "Eng Amb Temp";
+      case SA_KNOCK:        return "Knock Sensor";
+    }
+  } else {
+    switch (bit) {
+      case SB_OIL_PRESS:    return "Oil Pressure";
+      case SB_OIL_TEMP:     return "Oil Temperature";
+      case SB_DRIVE_VOLT_1: return "Drive Volt 1 (B)";
+      case SB_ENG_AMB_PRES: return "Eng Amb Press (B)";
+    }
+  }
+  return nullptr;
+}
+
+static const char* deviceLabel(uint8_t bit) {
+  switch (bit) {
+    case D_INTERNAL_FLASH:   return "Internal Flash";
+    case D_EXTERNAL_FLASH:   return "External Flash";
+    case D_DRIVER_IGN_INJ:   return "Ign/Inj Driver";
+    case D_GEN_SELECT_SW:    return "Gen Select Sw";
+    case D_ENGINE_STALL:     return "Engine Stall";
+    case D_INJ_CYL_1_GRP2:   return "Inj Cyl 1 G2";
+    case D_INJ_CYL_2_GRP2:   return "Inj Cyl 2 G2";
+    case D_INJ_CYL_3_GRP2:   return "Inj Cyl 3 G2";
+    case D_INJ_CYL_4_GRP2:   return "Inj Cyl 4 G2";
+    case D_IGN_CYL_1_2:      return "Ign Cyl 1/2";
+    case D_IGN_CYL_3_4:      return "Ign Cyl 3/4";
+    case D_SPEED_LIMITING:   return "Speed Limiting";
+    case D_NO_DATA_OPP_LANE: return "No Data Opp Lane";
+    case D_WARN_LAMP_A:      return "Warn Lamp A";
+    case D_WARN_LAMP_B:      return "Warn Lamp B";
+    case D_SYNCHRONIZATION:  return "Lane Sync";
+    case D_INTERLANE_FAIL:   return "Interlane Comm";
+    case D_GENERATOR_FAIL:   return "Generator Fail";
+    case D_INTERNAL_LOG:     return "Internal Log";
+    case D_INTERNAL_TIMER:   return "Internal Timer";
+    case D_DISP_CAN_BUS:     return "Disp CAN Bus";
+    case D_MAINT_CAN_BUS:    return "Maint CAN Bus";
+    case D_FLASH_CRC:        return "Flash CRC";
+    case D_INJ_CYL_1_GRP1:   return "Inj Cyl 1 G1";
+    case D_INJ_CYL_2_GRP1:   return "Inj Cyl 2 G1";
+    case D_INJ_CYL_3_GRP1:   return "Inj Cyl 3 G1";
+    case D_INJ_CYL_4_GRP1:   return "Inj Cyl 4 G1";
+    case D_RESET_OCCURRED:   return "Reset Occurred";
+    case D_WASTEGATE_PCV:    return "Wastegate PCV";
+    case D_BOOST_RELIEF_PCV: return "Boost Relief PCV";
+    case D_LANE_KEEPALIVE:   return "Lane Keepalive";
+  }
+  return nullptr;
+}
+
+static const char* etpuStr(uint8_t v) {
+  switch (v) {
+    case 1: return "STALL"; case 2: return "GAP";
+    case 3: return "HALF";  case 4: return "FULL";
+    default: return "-";
+  }
+}
+static const char* warnLampStr(uint8_t v) {
+  switch (v) { case 1: return "FLASH"; case 2: return "ON"; default: return "OFF"; }
+}
+
+static void drawFaultsStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawHeader("ECU STATUS / FAULTS");
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawFaults() {
+  tft.fillRect(0, 18, 240, 202, ST77XX_BLACK);
+
+  auto laneSummary = [&](uint8_t y, const char* tag, const LaneState& s, uint16_t tagCol) {
+    char buf[40];
+    tft.setTextSize(1);
+    tft.setTextColor(tagCol, ST77XX_BLACK);
+    tft.setCursor(2, y); tft.print(tag);
+    tft.setTextColor(COL_WHITE, ST77XX_BLACK);
+    snprintf(buf, sizeof(buf), "ETPU:%-5s WL:%-5s %s%s",
+             etpuStr(estEtpuState(s.eng_status)),
+             warnLampStr(estWarnLamp(s.eng_status)),
+             estLaneInControl(s.eng_status) ? "CTRL " : "STBY ",
+             estEcoMode(s.eng_status) ? "ECO" : "PWR");
+    tft.setCursor(45, y); tft.print(buf);
+  };
+
+  laneSummary(22, "A:", laneA, COL_GREEN);
+  laneSummary(34, "B:", laneB, ST77XX_MAGENTA);
+
+  tft.drawFastHLine(0, 46, 240, COL_DIM);
+  
+  uint8_t row = 0;
+  tft.setTextColor(COL_RED, ST77XX_BLACK);
+
+  auto printFault = [&](const char* tag, const char* name) {
+    if (row >= 13) return;        
+    char buf[40];
+    snprintf(buf, sizeof(buf), "%s %s", tag, name);
+    tft.setCursor(2, 52 + row*12);
+    tft.print(buf);
+    row++;
+  };
+
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneA.sens_a_bits & (1u << b)) {
+      const char* n = sensorLabel(b, true);
+      if (n) printFault("A:", n);
+    }
+  }
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneA.dev_a_bits & (1u << b)) {
+      const char* n = deviceLabel(b);
+      if (n) printFault("A:", n);
+    }
+  }
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneB.sens_b_bits & (1u << b)) {
+      const char* n = sensorLabel(b, false);
+      if (n) printFault("B:", n);
+    }
+  }
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneB.dev_b_bits & (1u << b)) {
+      const char* n = deviceLabel(b);
+      if (n) printFault("B:", n);
+    }
+  }
+
+  if (row == 0) {
+    tft.setTextColor(COL_GREEN, ST77XX_BLACK);
+    tft.setCursor(2, 60); tft.print("No active faults");
+  }
+}
+
+static void drawFooter() {
+  char buf[44];
+  tft.fillRect(0, 224, 240, 16, ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_DIM, ST77XX_BLACK);
+  tft.setCursor(2, 226);
+  const char* view = (s_view==0)?"MAIN":(s_view==1)?"EGT/AUX":"FAULTS";
+  snprintf(buf, sizeof(buf), "%-7s RX A:%lu B:%lu DRP:%lu/%lu",
+           view,
+           (unsigned long)laneA.rx_count, (unsigned long)laneB.rx_count,
+           (unsigned long)laneA.drop_count, (unsigned long)laneB.drop_count);
+  tft.print(buf);
+}
+
+static void redrawStatic() {
+  switch (s_view) {
+    case 0: drawMainStatic(); break;
+    case 1: drawEgtStatic();  break;
+    case 2: drawFaultsStatic(); break;
+  }
+}
+
+void setup() {
+  pinMode(CAN_STBY, OUTPUT); digitalWrite(CAN_STBY, LOW);
+  pinMode(LCD_BL,   OUTPUT); digitalWrite(LCD_BL,   HIGH);
+
+  Serial.begin(115200);
+
+  tft.init(240, 240);
+  tft.setRotation(2);
+  redrawStatic();
+
+  can1.begin();
+  can1.setBaudRate(125000);
+  can1.setMaxMB(16);
+  can1.enableFIFO();
+  can1.enableFIFOInterrupt();
+  can1.onReceive(onRxA);
+
+  can2.begin();
+  can2.setBaudRate(125000);
+  can2.setMaxMB(16);
+  can2.enableFIFO();
+  can2.enableFIFOInterrupt();
+  can2.onReceive(onRxB);
+}
+
+void loop() {
+  can1.events();
+  can2.events();
+
+  TaggedFrame f;
+  while (dequeue(f)) parseFrame(f);
+  
+  static uint32_t lastFlip = 0;
+  uint32_t now = millis();
+  if (now - lastFlip >= 8000) {
+    lastFlip = now;
+    s_view = (s_view + 1) % 3;
+    redrawStatic();
+  }
+
+  static uint32_t lastDraw = 0;
+  if (now - lastDraw >= 200) {
+    lastDraw = now;
+    switch (s_view) {
+      case 0:
+        drawMainLane(50,  laneA);
+        drawMainLane(170, laneB);
+        break;
+      case 1:
+        drawEgtLane(50,  laneA);
+        drawEgtLane(170, laneB);
+        break;
+      case 2:
+        drawFaults();
+        break;
+    }
+    drawFooter();
+  }
+}
+
+
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include <FlexCAN_T4.h>
+
+// ---------- Pins ----------
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32
+#define LCD_BL     33
+#define CAN_STBY   28
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> can1;
+FlexCAN_T4<CAN2, RX_SIZE_256, TX_SIZE_16> can2;
+
+static constexpr uint8_t  NODE_LANE_A = 1;
+static constexpr uint8_t  NODE_LANE_B = 2;
+static constexpr uint8_t  DTYPE_FLOAT = 2;
+static constexpr uint8_t  DTYPE_BLONG = 5;
+static constexpr uint8_t  DTYPE_ULONG = 4;
+static constexpr uint32_t INVALID_RAW = 0xFFFFFFFF;
+
+static constexpr uint32_t A_RPM=500, A_FUEL=524, A_MAP=528, A_OILP=532,
+                          A_OILT=536, A_COOL=548, A_STATUS=556,
+                          A_EGT1=628, A_EGT2=630, A_EGT3=632, A_EGT4=634,
+                          A_MAT=640, A_AMB_T=642, A_TPS=692, A_AMB_P=694,
+                          A_ECU_V=950, A_OILP_COMP=1300,
+                          A_BOOST=1302, A_AIRFLOW=1308,
+                          A_BOOST_ERR=1312, A_WG_POS=1316,
+                          A_ENG_HRS=1208, A_ECU_HRS=1216,
+                          A_SENS_A=1500, A_DEV_A=1508,
+                          A_SENS_B=1516, A_DEV_B=1524;
+
+static constexpr uint32_t B_RPM=564, B_FUEL=588, B_MAP=592, B_OILP=596,
+                          B_OILT=600, B_COOL=612, B_STATUS=620,
+                          B_EGT1=644, B_EGT2=646, B_EGT3=648, B_EGT4=650,
+                          B_MAT=656, B_AMB_T=658, B_TPS=696, B_AMB_P=698,
+                          B_ECU_V=954, B_OILP_COMP=1304,
+                          B_BOOST=1306, B_AIRFLOW=1320,
+                          B_BOOST_ERR=1324, B_WG_POS=1328,
+                          B_ENG_HRS=1212, B_ECU_HRS=1220,
+                          B_SENS_A=1504, B_DEV_A=1512,
+                          B_SENS_B=1520, B_DEV_B=1528;
+
+#define S_MAP             31
+#define S_MAT             30
+#define S_INT_TEMP_1      29
+#define S_INT_TEMP_2      28
+#define S_GEN_SEL_VOLT    27
+#define S_GEN_SEL_CURR    26
+#define S_CRANK_FAULT_1   25
+#define S_DRIVE_VOLT_2    24
+#define S_BUS_VOLT        23
+#define S_ECU_CURR        22
+#define S_BOOST_PRESS     21
+#define S_CRANK_FAULT_2   20
+
+#define SA_ENG_AMB_PRES   16
+#define SA_COOLANT_TEMP   15
+#define SA_EGT_1          14
+#define SA_EGT_2          13
+#define SA_EGT_3          12
+#define SA_EGT_4          11
+#define SA_DRIVE_VOLT_3   10
+#define SA_DRIVE_VOLT_1    9
+#define SA_THROTTLE_POS    8
+#define SA_ENG_AMB_TEMP    6
+#define SA_KNOCK           5
+
+#define SB_OIL_PRESS      17
+#define SB_OIL_TEMP       16
+#define SB_DRIVE_VOLT_1   15
+#define SB_ENG_AMB_PRES    6
+
+#define D_INTERNAL_FLASH    31
+#define D_EXTERNAL_FLASH    30
+#define D_DRIVER_IGN_INJ    29
+#define D_GEN_SELECT_SW     28
+#define D_ENGINE_STALL      27
+#define D_INJ_CYL_1_GRP2    26
+#define D_INJ_CYL_2_GRP2    25
+#define D_INJ_CYL_3_GRP2    24
+#define D_INJ_CYL_4_GRP2    23
+#define D_IGN_CYL_1_2       22
+#define D_IGN_CYL_3_4       21
+#define D_SPEED_LIMITING    20
+#define D_NO_DATA_OPP_LANE  19
+#define D_WARN_LAMP_A       18
+#define D_WARN_LAMP_B       17
+#define D_SYNCHRONIZATION   16
+#define D_INTERLANE_FAIL    15
+#define D_GENERATOR_FAIL    14
+#define D_INTERNAL_LOG      13
+#define D_INTERNAL_TIMER    12
+#define D_DISP_CAN_BUS      11
+#define D_MAINT_CAN_BUS     10
+#define D_FLASH_CRC          8
+#define D_INJ_CYL_1_GRP1     7
+#define D_INJ_CYL_2_GRP1     6
+#define D_INJ_CYL_3_GRP1     5
+#define D_INJ_CYL_4_GRP1     4
+#define D_RESET_OCCURRED     3
+#define D_WASTEGATE_PCV      2
+#define D_BOOST_RELIEF_PCV   1
+#define D_LANE_KEEPALIVE     0
+
+enum Lane : uint8_t { LANE_A = 0, LANE_B = 1 };
+
+struct TaggedFrame {
+  uint32_t id;
+  uint8_t  len;
+  uint8_t  data[8];
+  Lane     lane;
+};
+
+static constexpr size_t QSIZE = 256;
+static constexpr size_t QMASK = QSIZE - 1;
+static TaggedFrame       g_q[QSIZE];
+static volatile uint32_t g_head = 0;
+static volatile uint32_t g_tail = 0;
+
+struct LaneState {
+  float rpm = NAN, map = NAN, oilP = NAN, oilT = NAN, cool = NAN;
+  float mat = NAN, fuel = NAN, tps = NAN, ecu_v = NAN;
+  float amb_p = NAN, amb_t = NAN;
+  float egt[4] = {NAN, NAN, NAN, NAN};
+  float boost = NAN, airflow = NAN;
+  float eng_hours = NAN, ecu_hours = NAN;
+
+  uint32_t eng_status = 0;
+  uint32_t sens_a_bits = 0, sens_b_bits = 0;
+  uint32_t dev_a_bits  = 0, dev_b_bits  = 0;
+
+  uint32_t rx_count    = 0;
+  uint32_t drop_count  = 0;
+  uint32_t last_rx_ms  = 0;
+};
+static LaneState laneA, laneB;
+
+static inline bool enqueue(const CAN_message_t& msg, Lane lane) {
+  uint32_t head = g_head;
+  uint32_t next = (head + 1) & QMASK;
+  if (next == g_tail) {
+    if (lane == LANE_A) laneA.drop_count++; else laneB.drop_count++;
+    return false;
+  }
+  TaggedFrame& s = g_q[head];
+  s.id   = msg.id & 0x1FFFFFFF;   
+  s.len  = msg.len;
+  s.lane = lane;
+  for (uint8_t i = 0; i < msg.len && i < 8; ++i) s.data[i] = msg.buf[i];
+  g_head = next;
+  return true;
+}
+
+static inline bool dequeue(TaggedFrame& out) {
+  if (g_tail == g_head) return false;
+  out = g_q[g_tail];
+  g_tail = (g_tail + 1) & QMASK;
+  return true;
+}
+
+void onRxA(const CAN_message_t& msg) { enqueue(msg, LANE_A); }
+void onRxB(const CAN_message_t& msg) { enqueue(msg, LANE_B); }
+
+static inline uint32_t readRawBE(const uint8_t* b) {
+  return ((uint32_t)b[4] << 24) | ((uint32_t)b[5] << 16)
+       | ((uint32_t)b[6] <<  8) |  (uint32_t)b[7];
+}
+
+static inline uint32_t readRawLE(const uint8_t* b) {
+  return ((uint32_t)b[7] << 24) | ((uint32_t)b[6] << 16)
+       | ((uint32_t)b[5] <<  8) |  (uint32_t)b[4];
+}
+
+static inline float rawToFloat(uint32_t raw) {
+  float f; memcpy(&f, &raw, 4); return f;
+}
+
+static void parseFrame(const TaggedFrame& f) {
+  if (f.len < 8) return;
+
+  uint8_t  dtype = f.data[1];
+  
+  // Lê em Big-Endian e guarda alternativo em Little-Endian
+  uint32_t rawBE = readRawBE(f.data);
+  uint32_t rawLE = readRawLE(f.data);
+
+  // Incrementa contadores de receção baseados na porta física para o footer
+  if (f.lane == LANE_A) {
+    laneA.rx_count++;
+    laneA.last_rx_ms = millis();
+  } else {
+    laneB.rx_count++;
+    laneB.last_rx_ms = millis();
+  }
+
+  // --- TRATAMENTO DE BITMAPS (STATUS E FALHAS) ---
+  if (dtype == DTYPE_BLONG || dtype == DTYPE_ULONG) {
+    uint32_t raw = (rawBE != 0) ? rawBE : rawLE;
+    switch (f.id) {
+      // LANE A
+      case A_STATUS: laneA.eng_status  = raw; break;
+      case A_SENS_A: laneA.sens_a_bits = raw; break;
+      case A_SENS_B: laneA.sens_b_bits = raw; break;
+      case A_DEV_A:  laneA.dev_a_bits  = raw; break;
+      case A_DEV_B:  laneA.dev_b_bits  = raw; break;
+      // LANE B
+      case B_STATUS: laneB.eng_status  = raw; break;
+      case B_SENS_A: laneB.sens_a_bits = raw; break;
+      case B_SENS_B: laneB.sens_b_bits = raw; break;
+      case B_DEV_A:  laneB.dev_a_bits  = raw; break;
+      case B_DEV_B:  laneB.dev_b_bits  = raw; break;
+    }
+    return;
+  }
+
+  if (dtype != DTYPE_FLOAT) return;
+
+  // --- TRATAMENTO DE FLOATS (SENSORES) ---
+  float val = (rawBE == INVALID_RAW) ? NAN : rawToFloat(rawBE);
+  if (isnan(val) || val > 300000.0f || val < -100000.0f) {
+    val = (rawLE == INVALID_RAW) ? NAN : rawToFloat(rawLE);
+  }
+
+  // Lambda para converter Kelvin para Celsius (se já vier em Celsius < 200, preserva)
+  auto K2C = [](float k) { 
+    if (isnan(k)) return NAN;
+    return (k > 200.0f) ? (k - 273.15f) : k; 
+  };
+
+  // Lambda para converter mbar para Bar (se já vier em Bar < 50, preserva)
+  auto P2BAR = [](float p) {
+    if (isnan(p)) return NAN;
+    return (p > 50.0f) ? (p / 1000.0f) : p;
+  };
+
+  // O switch mapeia de forma absoluta o ID escrevendo DIRETAMENTE na lane correspondente, 
+  // impedindo a 100% que os valores de ambas as lanes se tornem iguais ou espelhados.
+  switch (f.id) {
+    // ==================== LANE A ====================
+    case A_RPM:        laneA.rpm       = val; break;
+    case A_MAP:        laneA.map       = val; break;
+    case A_OILP:       laneA.oilP      = P2BAR(val); break;
+    case A_OILT:       laneA.oilT      = K2C(val); break;
+    case A_COOL:       laneA.cool      = K2C(val); break;
+    case A_MAT:        laneA.mat       = K2C(val); break;
+    case A_AMB_T:      laneA.amb_t     = K2C(val); break;
+    case A_AMB_P:      laneA.amb_p     = val; break;
+    case A_FUEL:       laneA.fuel      = val; break;
+    case A_TPS:        laneA.tps       = val; break;
+    case A_ECU_V:      laneA.ecu_v     = val; break;
+    case A_EGT1:       laneA.egt[0]    = K2C(val); break;
+    case A_EGT2:       laneA.egt[1]    = K2C(val); break;
+    case A_EGT3:       laneA.egt[2]    = K2C(val); break;
+    case A_EGT4:       laneA.egt[3]    = K2C(val); break; 
+    case A_BOOST:      laneA.boost     = val; break;
+    case A_AIRFLOW:    laneA.airflow   = val; break;
+    case A_ENG_HRS:    laneA.eng_hours = val; break;
+    case A_ECU_HRS:    laneA.ecu_hours = val; break;
+
+    // ==================== LANE B ====================
+    case B_RPM:        laneB.rpm       = val; break;
+    case B_MAP:        laneB.map       = val; break;
+    case B_OILP:       laneB.oilP      = P2BAR(val); break;
+    case B_OILT:       laneB.oilT      = K2C(val); break;
+    case B_COOL:       laneB.cool      = K2C(val); break;
+    case B_MAT:        laneB.mat       = K2C(val); break;
+    case B_AMB_T:      laneB.amb_t     = K2C(val); break;
+    case B_AMB_P:      laneB.amb_p     = val; break;
+    case B_FUEL:       laneB.fuel      = val; break;
+    case B_TPS:        laneB.tps       = val; break;
+    case B_ECU_V:      laneB.ecu_v     = val; break;
+    case B_EGT1:       laneB.egt[0]    = K2C(val); break;
+    case B_EGT2:       laneB.egt[1]    = K2C(val); break;
+    case B_EGT3:       laneB.egt[2]    = K2C(val); break;
+    case B_EGT4:       laneB.egt[3]    = K2C(val); break; 
+    case B_BOOST:      laneB.boost     = val; break;
+    case B_AIRFLOW:    laneB.airflow   = val; break;
+    case B_ENG_HRS:    laneB.eng_hours = val; break;
+    case B_ECU_HRS:    laneB.ecu_hours = val; break;
+  }
+}
+
+static constexpr uint16_t COL_RED   = ST77XX_RED;
+static constexpr uint16_t COL_AMBER = 0xFD20;   
+static constexpr uint16_t COL_GREEN = ST77XX_GREEN;
+static constexpr uint16_t COL_WHITE = ST77XX_WHITE;
+static constexpr uint16_t COL_DIM   = 0x52AA;
+
+static uint16_t colRPM(float v) {
+  if (isnan(v))                  return COL_WHITE;
+  if (v < 1500 || v > 5800)      return COL_RED;
+  if (v < 1800 || v > 5500)      return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colMAP(float v) {     
+  if (isnan(v))                  return COL_WHITE;
+  if (v > 1150)                  return COL_RED;
+  if (v < 200 || v > 1100)       return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colOilP(float bar) {
+  if (isnan(bar))                return COL_WHITE;
+  if (bar < 1.5f || bar > 7.0f)  return COL_RED;
+  if (bar < 3.0f || bar > 5.0f)  return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colOilT(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 130)                   return COL_RED;
+  if (c < 50  || c > 110)        return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colCool(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 120)                   return COL_RED;
+  if (c < 50  || c > 110)        return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colMAT(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 65)                    return COL_RED;
+  if (c < -25 || c > 40)         return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colEGT(float c) {
+  if (isnan(c))                  return COL_WHITE;
+  if (c > 950)                   return COL_RED;
+  if (c > 900)                   return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colTPS(float pct) {
+  if (isnan(pct))                return COL_WHITE;
+  if (pct > 100)                 return COL_RED;
+  if (pct < 12)                  return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colFuel(float lph) {
+  if (isnan(lph))                return COL_WHITE;
+  if (lph > 30)                  return COL_RED;
+  if (lph > 25)                  return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colECUv(float v) {
+  if (isnan(v))                  return COL_WHITE;
+  if (v < 10 || v > 15)          return COL_RED;
+  if (v < 12)                    return COL_AMBER;
+  return COL_GREEN;
+}
+
+static inline bool    estLaneInControl(uint32_t b) { return  b        & 0x1; }
+static inline bool    estEcoMode(uint32_t b)       { return (b >> 1)  & 0x1; }
+static inline bool    estGenSelectB(uint32_t b)    { return (b >> 2)  & 0x1; }
+static inline uint8_t estWarnLamp(uint32_t b)      { return (b >> 4)  & 0x3; }
+static inline uint8_t estKnockState(uint32_t b)    { return (b >> 8)  & 0x3; }
+static inline uint8_t estEtpuState(uint32_t b)     { return (b >> 20) & 0xF; }
+
+static uint8_t  s_view    = 0;     
+static uint32_t s_lastBtn = 0;
+
+static void printValC(uint8_t x, uint8_t y, uint16_t col,
+                      const char* fmt, float v) {
+  char buf[20];
+  tft.fillRect(x, y, 100, 12, ST77XX_BLACK);
+  tft.setCursor(x, y);
+  tft.setTextSize(1);
+  tft.setTextColor(col, ST77XX_BLACK);
+  if (isnan(v)) tft.print("  --");
+  else { snprintf(buf, sizeof(buf), fmt, v); tft.print(buf); }
+}
+
+static void drawHeader(const char* title) {
+  tft.fillRect(0, 0, 240, 18, ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_WHITE, ST77XX_BLACK);
+  tft.setCursor(40, 4);
+  tft.print(title);
+  tft.drawFastHLine(0, 16, 240, COL_WHITE);
+}
+
+static void drawMainStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawHeader("ROTAX i-SERIES PILOT DISP");
+
+  tft.setTextSize(2);
+  tft.setTextColor(COL_GREEN, ST77XX_BLACK);
+  tft.setCursor(14, 22);  tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, ST77XX_BLACK);
+  tft.setCursor(134, 22); tft.print("LANE B");
+
+  tft.drawFastVLine(120, 20, 200, COL_WHITE);
+  tft.drawFastHLine(0, 42, 240, COL_WHITE);
+
+  static const char* labels[] = {
+    "RPM", "MAP", "OilP", "OilT", "Cool", "MAT", "FF", "TPS"
+  };
+  tft.setTextSize(1);
+  tft.setTextColor(COL_DIM, ST77XX_BLACK);
+  for (uint8_t i = 0; i < 8; ++i) {
+    tft.setCursor(2,   50 + i*20); tft.print(labels[i]);
+    tft.setCursor(122, 50 + i*20); tft.print(labels[i]);
+  }
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawMainLane(uint8_t xVal, const LaneState& s) {
+  printValC(xVal, 50,  colRPM(s.rpm),  "%5.0f",     s.rpm);
+  printValC(xVal, 70,  colMAP(s.map),  "%4.0f hPa", s.map);
+  printValC(xVal, 90,  colOilP(s.oilP),"%3.1f bar", s.oilP);
+  printValC(xVal, 110, colOilT(s.oilT),"%3.0f C",   s.oilT);
+  printValC(xVal, 130, colCool(s.cool),"%3.0f C",   s.cool);
+  printValC(xVal, 150, colMAT(s.mat),  "%3.0f C",   s.mat);
+  printValC(xVal, 170, colFuel(s.fuel),"%3.1f L/h", s.fuel);
+  printValC(xVal, 190, colTPS(s.tps),  "%3.0f %%",  s.tps);
+}
+
+static void drawEgtStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawHeader("EGT  /  AUXILIARY");
+
+  tft.setTextSize(1);
+  tft.setTextColor(COL_GREEN, ST77XX_BLACK);
+  tft.setCursor(14, 22);  tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, ST77XX_BLACK);
+  tft.setCursor(134, 22); tft.print("LANE B");
+
+  tft.drawFastVLine(120, 20, 200, COL_WHITE);
+  tft.drawFastHLine(0, 36, 240, COL_WHITE);
+
+  static const char* labels[] = {
+    "EGT1","EGT2","EGT3","EGT4","Amb P","Amb T","ECU V","EngHr"
+  };
+  tft.setTextColor(COL_DIM, ST77XX_BLACK);
+  for (uint8_t i = 0; i < 8; ++i) {
+    tft.setCursor(2,   44 + i*22); tft.print(labels[i]);
+    tft.setCursor(122, 44 + i*22); tft.print(labels[i]);
+  }
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawEgtLane(uint8_t xVal, const LaneState& s) {
+  printValC(xVal, 44,  colEGT(s.egt[0]), "%4.0f C",   s.egt[0]);
+  printValC(xVal, 66,  colEGT(s.egt[1]), "%4.0f C",   s.egt[1]);
+  printValC(xVal, 88,  colEGT(s.egt[2]), "%4.0f C",   s.egt[2]);
+  printValC(xVal, 110, colEGT(s.egt[3]), "%4.0f C",   s.egt[3]);
+  printValC(xVal, 132, COL_WHITE,        "%4.0f hPa", s.amb_p);
+  printValC(xVal, 154, COL_WHITE,        "%4.0f C",   s.amb_t);
+  printValC(xVal, 176, colECUv(s.ecu_v), "%4.1f V",   s.ecu_v);
+  printValC(xVal, 198, COL_WHITE,        "%5.1f h",   s.eng_hours);
+}
+
+static const char* sensorLabel(uint8_t bit, bool isLaneA) {
+  switch (bit) {
+    case S_MAP:           return "MAP sensor";
+    case S_MAT:           return "MAT sensor";
+    case S_INT_TEMP_1:    return "Int Temp 1";
+    case S_INT_TEMP_2:    return "Int Temp 2";
+    case S_GEN_SEL_VOLT:  return "Gen Sel Voltage";
+    case S_GEN_SEL_CURR:  return "Gen Sel Current";
+    case S_CRANK_FAULT_1: return "Crank Sensor 1";
+    case S_DRIVE_VOLT_2:  return "Drive Voltage 2";
+    case S_BUS_VOLT:      return "Bus Voltage";
+    case S_ECU_CURR:      return "ECU Current";
+    case S_BOOST_PRESS:   return "Boost Pressure";
+    case S_CRANK_FAULT_2: return "Crank Sensor 2";
+  }
+  if (isLaneA) {
+    switch (bit) {
+      case SA_ENG_AMB_PRES: return "Eng Amb Press (A)";
+      case SA_COOLANT_TEMP: return "Coolant Temp";
+      case SA_EGT_1:        return "EGT Cyl 1";
+      case SA_EGT_2:        return "EGT Cyl 2";
+      case SA_EGT_3:        return "EGT Cyl 3";
+      case SA_EGT_4:        return "EGT Cyl 4";
+      case SA_DRIVE_VOLT_3: return "Drive Volt 3 (A)";
+      case SA_DRIVE_VOLT_1: return "Drive Volt 1 (A)";
+      case SA_THROTTLE_POS: return "Throttle Pos";
+      case SA_ENG_AMB_TEMP: return "Eng Amb Temp";
+      case SA_KNOCK:        return "Knock Sensor";
+    }
+  } else {
+    switch (bit) {
+      case SB_OIL_PRESS:    return "Oil Pressure";
+      case SB_OIL_TEMP:     return "Oil Temperature";
+      case SB_DRIVE_VOLT_1: return "Drive Volt 1 (B)";
+      case SB_ENG_AMB_PRES: return "Eng Amb Press (B)";
+    }
+  }
+  return nullptr;
+}
+
+static const char* deviceLabel(uint8_t bit) {
+  switch (bit) {
+    case D_INTERNAL_FLASH:   return "Internal Flash";
+    case D_EXTERNAL_FLASH:   return "External Flash";
+    case D_DRIVER_IGN_INJ:   return "Ign/Inj Driver";
+    case D_GEN_SELECT_SW:    return "Gen Select Sw";
+    case D_ENGINE_STALL:     return "Engine Stall";
+    case D_INJ_CYL_1_GRP2:   return "Inj Cyl 1 G2";
+    case D_INJ_CYL_2_GRP2:   return "Inj Cyl 2 G2";
+    case D_INJ_CYL_3_GRP2:   return "Inj Cyl 3 G2";
+    case D_INJ_CYL_4_GRP2:   return "Inj Cyl 4 G2";
+    case D_IGN_CYL_1_2:      return "Ign Cyl 1/2";
+    case D_IGN_CYL_3_4:      return "Ign Cyl 3/4";
+    case D_SPEED_LIMITING:   return "Speed Limiting";
+    case D_NO_DATA_OPP_LANE: return "No Data Opp Lane";
+    case D_WARN_LAMP_A:      return "Warn Lamp A";
+    case D_WARN_LAMP_B:      return "Warn Lamp B";
+    case D_SYNCHRONIZATION:  return "Lane Sync";
+    case D_INTERLANE_FAIL:   return "Interlane Comm";
+    case D_GENERATOR_FAIL:   return "Generator Fail";
+    case D_INTERNAL_LOG:     return "Internal Log";
+    case D_INTERNAL_TIMER:   return "Internal Timer";
+    case D_DISP_CAN_BUS:     return "Disp CAN Bus";
+    case D_MAINT_CAN_BUS:    return "Maint CAN Bus";
+    case D_FLASH_CRC:        return "Flash CRC";
+    case D_INJ_CYL_1_GRP1:   return "Inj Cyl 1 G1";
+    case D_INJ_CYL_2_GRP1:   return "Inj Cyl 2 G1";
+    case D_INJ_CYL_3_GRP1:   return "Inj Cyl 3 G1";
+    case D_INJ_CYL_4_GRP1:   return "Inj Cyl 4 G1";
+    case D_RESET_OCCURRED:   return "Reset Occurred";
+    case D_WASTEGATE_PCV:    return "Wastegate PCV";
+    case D_BOOST_RELIEF_PCV: return "Boost Relief PCV";
+    case D_LANE_KEEPALIVE:   return "Lane Keepalive";
+  }
+  return nullptr;
+}
+
+static const char* etpuStr(uint8_t v) {
+  switch (v) {
+    case 1: return "STALL"; case 2: return "GAP";
+    case 3: return "HALF";  case 4: return "FULL";
+    default: return "-";
+  }
+}
+static const char* warnLampStr(uint8_t v) {
+  switch (v) { case 1: return "FLASH"; case 2: return "ON"; default: return "OFF"; }
+}
+
+static void drawFaultsStatic() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawHeader("ECU STATUS / FAULTS");
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawFaults() {
+  tft.fillRect(0, 18, 240, 202, ST77XX_BLACK);
+
+  auto laneSummary = [&](uint8_t y, const char* tag, const LaneState& s, uint16_t tagCol) {
+    char buf[40];
+    tft.setTextSize(1);
+    tft.setTextColor(tagCol, ST77XX_BLACK);
+    tft.setCursor(2, y); tft.print(tag);
+    tft.setTextColor(COL_WHITE, ST77XX_BLACK);
+    snprintf(buf, sizeof(buf), "ETPU:%-5s WL:%-5s %s%s",
+             etpuStr(estEtpuState(s.eng_status)),
+             warnLampStr(estWarnLamp(s.eng_status)),
+             estLaneInControl(s.eng_status) ? "CTRL " : "STBY ",
+             estEcoMode(s.eng_status) ? "ECO" : "PWR");
+    tft.setCursor(45, y); tft.print(buf);
+  };
+
+  laneSummary(22, "A:", laneA, COL_GREEN);
+  laneSummary(34, "B:", laneB, ST77XX_MAGENTA);
+
+  tft.drawFastHLine(0, 46, 240, COL_DIM);
+  
+  uint8_t row = 0;
+  tft.setTextColor(COL_RED, ST77XX_BLACK);
+
+  auto printFault = [&](const char* tag, const char* name) {
+    if (row >= 13) return;        
+    char buf[40];
+    snprintf(buf, sizeof(buf), "%s %s", tag, name);
+    tft.setCursor(2, 52 + row*12);
+    tft.print(buf);
+    row++;
+  };
+
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneA.sens_a_bits & (1u << b)) {
+      const char* n = sensorLabel(b, true);
+      if (n) printFault("A:", n);
+    }
+  }
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneA.dev_a_bits & (1u << b)) {
+      const char* n = deviceLabel(b);
+      if (n) printFault("A:", n);
+    }
+  }
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneB.sens_b_bits & (1u << b)) {
+      const char* n = sensorLabel(b, false);
+      if (n) printFault("B:", n);
+    }
+  }
+  for (uint8_t b = 0; b < 32; ++b) {
+    if (laneB.dev_b_bits & (1u << b)) {
+      const char* n = deviceLabel(b);
+      if (n) printFault("B:", n);
+    }
+  }
+
+  if (row == 0) {
+    tft.setTextColor(COL_GREEN, ST77XX_BLACK);
+    tft.setCursor(2, 60); tft.print("No active faults");
+  }
+}
+
+static void drawFooter() {
+  char buf[44];
+  tft.fillRect(0, 224, 240, 16, ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_DIM, ST77XX_BLACK);
+  tft.setCursor(2, 226);
+  const char* view = (s_view==0)?"MAIN":(s_view==1)?"EGT/AUX":"FAULTS";
+  snprintf(buf, sizeof(buf), "%-7s RX A:%lu B:%lu DRP:%lu/%lu",
+           view,
+           (unsigned long)laneA.rx_count, (unsigned long)laneB.rx_count,
+           (unsigned long)laneA.drop_count, (unsigned long)laneB.drop_count);
+  tft.print(buf);
+}
+
+static void redrawStatic() {
+  switch (s_view) {
+    case 0: drawMainStatic(); break;
+    case 1: drawEgtStatic();  break;
+    case 2: drawFaultsStatic(); break;
+  }
+}
+
+void setup() {
+  pinMode(CAN_STBY, OUTPUT); digitalWrite(CAN_STBY, LOW);
+  pinMode(LCD_BL,   OUTPUT); digitalWrite(LCD_BL,   HIGH);
+
+  Serial.begin(115200);
+
+  tft.init(240, 240);
+  tft.setRotation(2);
+  redrawStatic();
+
+  can1.begin();
+  can1.setBaudRate(125000);
+  can1.setMaxMB(16);
+  can1.enableFIFO();
+  can1.enableFIFOInterrupt();
+  can1.onReceive(onRxA);
+
+  can2.begin();
+  can2.setBaudRate(125000);
+  can2.setMaxMB(16);
+  can2.enableFIFO();
+  can2.enableFIFOInterrupt();
+  can2.onReceive(onRxB);
+}
+
+void loop() {
+  can1.events();
+  can2.events();
+
+  TaggedFrame f;
+  while (dequeue(f)) parseFrame(f);
+  
+  static uint32_t lastFlip = 0;
+  uint32_t now = millis();
+  if (now - lastFlip >= 8000) {
+    lastFlip = now;
+    s_view = (s_view + 1) % 3;
+    redrawStatic();
+  }
+
+  static uint32_t lastDraw = 0;
+  if (now - lastDraw >= 200) {
+    lastDraw = now;
+    switch (s_view) {
+      case 0:
+        drawMainLane(50,  laneA);
+        drawMainLane(170, laneB);
+        break;
+      case 1:
+        drawEgtLane(50,  laneA);
+        drawEgtLane(170, laneB);
+        break;
+      case 2:
+        drawFaults();
+        break;
+    }
+    drawFooter();
+  }
+}
+
+
+
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include <FlexCAN_T4.h>
+
+#define TFT_CS     10
+#define TFT_DC      9
+#define TFT_RST    32
+#define LCD_BL     33
+#define CAN_STBY   28
+
+Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
+FlexCAN_T4<CAN1, RX_SIZE_256, TX_SIZE_16> can1;
+FlexCAN_T4<CAN2, RX_SIZE_256, TX_SIZE_16> can2;
+
+static constexpr uint8_t  DTYPE_FLOAT = 2;
+static constexpr uint8_t  DTYPE_BLONG = 5;
+static constexpr uint8_t  DTYPE_ULONG = 4;
+static constexpr uint32_t INVALID_RAW = 0xFFFFFFFF;
+
+static constexpr uint32_t
+  A_RPM=500, A_FUEL=524, A_MAP=528, A_OILP=532,
+  A_OILT=536, A_COOL=548, A_STATUS=556,
+  A_EGT1=628, A_EGT2=630, A_EGT3=632, A_EGT4=634,
+  A_MAT=640, A_AMB_T=642, A_TPS=692, A_AMB_P=694,
+  A_ECU_V=950, A_OILP_COMP=1300,
+  A_BOOST=1302, A_AIRFLOW=1308,
+  A_BOOST_ERR=1312, A_WG_POS=1316,
+  A_ENG_HRS=1208, A_ECU_HRS=1216,
+  A_SENS_A=1500, A_DEV_A=1508,
+  A_SENS_B=1516, A_DEV_B=1524;
+
+static constexpr uint32_t
+  B_RPM=564, B_FUEL=588, B_MAP=592, B_OILP=596,
+  B_OILT=600, B_COOL=612, B_STATUS=620,
+  B_EGT1=644, B_EGT2=646, B_EGT3=648, B_EGT4=650,
+  B_MAT=656, B_AMB_T=658, B_TPS=696, B_AMB_P=698,
+  B_ECU_V=954, B_OILP_COMP=1304,
+  B_BOOST=1306, B_AIRFLOW=1320,
+  B_BOOST_ERR=1324, B_WG_POS=1328,
+  B_ENG_HRS=1212, B_ECU_HRS=1220,
+  B_SENS_A=1504, B_DEV_A=1512,
+  B_SENS_B=1520, B_DEV_B=1528;
+
+#define S_MAP 31
+#define S_MAT 30
+#define S_INT_TEMP_1 29
+#define S_INT_TEMP_2 28
+#define S_GEN_SEL_VOLT 27
+#define S_GEN_SEL_CURR 26
+#define S_CRANK_FAULT_1 25
+#define S_DRIVE_VOLT_2 24
+#define S_BUS_VOLT 23
+#define S_ECU_CURR 22
+#define S_BOOST_PRESS 21
+#define S_CRANK_FAULT_2 20
+#define SA_ENG_AMB_PRES 16
+#define SA_COOLANT_TEMP 15
+#define SA_EGT_1 14
+#define SA_EGT_2 13
+#define SA_EGT_3 12
+#define SA_EGT_4 11
+#define SA_DRIVE_VOLT_3 10
+#define SA_DRIVE_VOLT_1 9
+#define SA_THROTTLE_POS 8
+#define SA_ENG_AMB_TEMP 6
+#define SA_KNOCK 5
+#define SB_OIL_PRESS 17
+#define SB_OIL_TEMP 16
+#define SB_DRIVE_VOLT_1 15
+#define SB_ENG_AMB_PRES 6
+
+#define D_INTERNAL_FLASH 31
+#define D_EXTERNAL_FLASH 30
+#define D_DRIVER_IGN_INJ 29
+#define D_GEN_SELECT_SW 28
+#define D_ENGINE_STALL 27
+#define D_INJ_CYL_1_GRP2 26
+#define D_INJ_CYL_2_GRP2 25
+#define D_INJ_CYL_3_GRP2 24
+#define D_INJ_CYL_4_GRP2 23
+#define D_IGN_CYL_1_2 22
+#define D_IGN_CYL_3_4 21
+#define D_SPEED_LIMITING 20
+#define D_NO_DATA_OPP_LANE 19
+#define D_WARN_LAMP_A 18
+#define D_WARN_LAMP_B 17
+#define D_SYNCHRONIZATION 16
+#define D_INTERLANE_FAIL 15
+#define D_GENERATOR_FAIL 14
+#define D_INTERNAL_LOG 13
+#define D_INTERNAL_TIMER 12
+#define D_DISP_CAN_BUS 11
+#define D_MAINT_CAN_BUS 10
+#define D_FLASH_CRC 8
+#define D_INJ_CYL_1_GRP1 7
+#define D_INJ_CYL_2_GRP1 6
+#define D_INJ_CYL_3_GRP1 5
+#define D_INJ_CYL_4_GRP1 4
+#define D_RESET_OCCURRED 3
+#define D_WASTEGATE_PCV 2
+#define D_BOOST_RELIEF_PCV 1
+#define D_LANE_KEEPALIVE 0
+
+// ---- ENUMS AND STRUCTS ----
+
+enum Lane : uint8_t { LANE_A = 0, LANE_B = 1 };
+
+struct TaggedFrame {
+  uint32_t id;
+  uint8_t len;
+  uint8_t data[8];
+  Lane lane;
+};
+
+struct LaneState {
+  float rpm = NAN, map = NAN, oilP = NAN, oilT = NAN, cool = NAN;
+  float mat = NAN, fuel = NAN, tps = NAN, ecu_v = NAN;
+  float amb_p = NAN, amb_t = NAN;
+  float egt[4] = {NAN, NAN, NAN, NAN};
+  float boost = NAN, airflow = NAN;
+  float eng_hours = NAN, ecu_hours = NAN;
+  uint32_t eng_status = 0;
+  uint32_t sens_a_bits = 0, sens_b_bits = 0;
+  uint32_t dev_a_bits = 0, dev_b_bits = 0;
+  uint32_t rx_count = 0;
+  uint32_t drop_count = 0;
+  uint32_t last_rx_ms = 0;
+  bool offline = true;
+};
+
+enum AlertLevel : uint8_t {
+  ALERT_NONE = 0,
+  ALERT_INFO = 1,
+  ALERT_WARNING = 2,
+  ALERT_CRITICAL = 3
+};
+
+struct Alert {
+  AlertLevel level;
+  char msg[36];
+};
+
+// ---- GLOBALS ----
+
+static LaneState laneA, laneB;
+
+static constexpr uint8_t MAX_ALERTS = 32;
+static Alert g_alerts[MAX_ALERTS];
+static uint8_t g_alertCount = 0;
+
+static constexpr size_t QSIZE = 256;
+static constexpr size_t QMASK = QSIZE - 1;
+static TaggedFrame g_q[QSIZE];
+static volatile uint32_t g_head = 0;
+static volatile uint32_t g_tail = 0;
+
+static constexpr float DISC_RPM_ABS = 200.0f;
+static constexpr float DISC_RPM_PCT = 5.0f;
+static constexpr float DISC_MAP_ABS = 50.0f;
+static constexpr uint32_t LANE_TIMEOUT_MS = 500;
+
+static constexpr uint8_t BANNER_Y = 200;
+static constexpr uint8_t BANNER_H = 22;
+
+static constexpr uint8_t VAL_A = 40;
+static constexpr uint8_t VAL_B = 162;
+static constexpr uint8_t VAL_W = 68;
+
+static constexpr uint16_t COL_RED = ST77XX_RED;
+static constexpr uint16_t COL_AMBER = 0xFD20;
+static constexpr uint16_t COL_GREEN = ST77XX_GREEN;
+static constexpr uint16_t COL_WHITE = ST77XX_WHITE;
+static constexpr uint16_t COL_DIM = 0x52AA;
+static constexpr uint16_t COL_BLACK = ST77XX_BLACK;
+
+static uint8_t s_view = 0;
+
+// ---- ALERT HELPERS ----
+
+static void clearAlerts() { g_alertCount = 0; }
+
+static void pushAlert(AlertLevel lvl, const char* fmt, ...) {
+  if (g_alertCount >= MAX_ALERTS) return;
+  Alert& a = g_alerts[g_alertCount++];
+  a.level = lvl;
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(a.msg, sizeof(a.msg), fmt, ap);
+  va_end(ap);
+}
+
+static AlertLevel topAlertLevel() {
+  AlertLevel top = ALERT_NONE;
+  for (uint8_t i = 0; i < g_alertCount; ++i)
+    if (g_alerts[i].level > top) top = g_alerts[i].level;
+  return top;
+}
+
+// ---- RING BUFFER ----
+
+static inline bool enqueue(const CAN_message_t& msg, Lane lane) {
+  uint32_t head = g_head;
+  uint32_t next = (head + 1) & QMASK;
+  if (next == g_tail) {
+    if (lane == LANE_A) laneA.drop_count++;
+    else laneB.drop_count++;
+    return false;
+  }
+  TaggedFrame& s = g_q[head];
+  s.id = msg.id & 0x1FFFFFFF;
+  s.len = msg.len;
+  s.lane = lane;
+  for (uint8_t i = 0; i < msg.len && i < 8; ++i) s.data[i] = msg.buf[i];
+  g_head = next;
+  return true;
+}
+
+static inline bool dequeue(TaggedFrame& out) {
+  if (g_tail == g_head) return false;
+  out = g_q[g_tail];
+  g_tail = (g_tail + 1) & QMASK;
+  return true;
+}
+
+void onRxA(const CAN_message_t& msg) { enqueue(msg, LANE_A); }
+void onRxB(const CAN_message_t& msg) { enqueue(msg, LANE_B); }
+
+// ---- FRAME PARSING ----
+
+static inline uint32_t readRawBE(const uint8_t* b) {
+  return ((uint32_t)b[4]<<24)|((uint32_t)b[5]<<16)|((uint32_t)b[6]<<8)|(uint32_t)b[7];
+}
+static inline uint32_t readRawLE(const uint8_t* b) {
+  return ((uint32_t)b[7]<<24)|((uint32_t)b[6]<<16)|((uint32_t)b[5]<<8)|(uint32_t)b[4];
+}
+static inline float rawToFloat(uint32_t raw) {
+  float f; memcpy(&f, &raw, 4); return f;
+}
+
+// KEY FIX: whitelist of IDs that always carry IEEE-754 float data,
+// regardless of what dtype byte the ECU sends.
+// A_EGT4(634), A_AMB_P(694), A_AMB_T(642) arrive with dtype=4 on
+// this ECU firmware — without this list they would be silently
+// discarded by the bitmap branch and show "--" forever.
+static bool isFloatID(uint32_t id) {
+  switch (id) {
+    case A_RPM: case A_FUEL: case A_MAP: case A_OILP:
+    case A_OILT: case A_COOL: case A_MAT: case A_AMB_T:
+    case A_TPS: case A_AMB_P: case A_ECU_V:
+    case A_EGT1: case A_EGT2: case A_EGT3: case A_EGT4:
+    case A_BOOST: case A_AIRFLOW: case A_ENG_HRS: case A_ECU_HRS:
+    case B_RPM: case B_FUEL: case B_MAP: case B_OILP:
+    case B_OILT: case B_COOL: case B_MAT: case B_AMB_T:
+    case B_TPS: case B_AMB_P: case B_ECU_V:
+    case B_EGT1: case B_EGT2: case B_EGT3: case B_EGT4:
+    case B_BOOST: case B_AIRFLOW: case B_ENG_HRS: case B_ECU_HRS:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static void parseFrame(const TaggedFrame& f) {
+  if (f.len < 8) return;
+  uint8_t dtype = f.data[1];
+  uint32_t rawBE = readRawBE(f.data);
+  uint32_t rawLE = readRawLE(f.data);
+
+  LaneState& ls = (f.lane == LANE_A) ? laneA : laneB;
+  ls.rx_count++;
+  ls.last_rx_ms = millis();
+  ls.offline = false;
+
+  // Bitmap branch: only enter if the ID is NOT a known float sensor.
+  // Without !isFloatID(), frames like A_EGT4 with dtype=4 would
+  // return here and never reach the float switch below.
+  if ((dtype == DTYPE_BLONG || dtype == DTYPE_ULONG) && !isFloatID(f.id)) {
+    uint32_t raw = (rawBE != 0) ? rawBE : rawLE;
+    switch (f.id) {
+      case A_STATUS: laneA.eng_status = raw; break;
+      case A_SENS_A: laneA.sens_a_bits = raw; break;
+      case A_SENS_B: laneA.sens_b_bits = raw; break;
+      case A_DEV_A: laneA.dev_a_bits = raw; break;
+      case A_DEV_B: laneA.dev_b_bits = raw; break;
+      case B_STATUS: laneB.eng_status = raw; break;
+      case B_SENS_A: laneB.sens_a_bits = raw; break;
+      case B_SENS_B: laneB.sens_b_bits = raw; break;
+      case B_DEV_A: laneB.dev_a_bits = raw; break;
+      case B_DEV_B: laneB.dev_b_bits = raw; break;
+    }
+    return;
+  }
+
+  // Float branch: process if dtype=2, or if it's a whitelisted
+  // sensor ID regardless of dtype.
+  if (!isFloatID(f.id)) return;
+
+  float val = (rawBE == INVALID_RAW) ? NAN : rawToFloat(rawBE);
+  if (isnan(val) || val > 150000.0f || val < -100000.0f)
+    val = (rawLE == INVALID_RAW) ? NAN : rawToFloat(rawLE);
+
+  auto K2C = [](float k){ return (isnan(k)||k<=200.0f) ? k : k-273.15f; };
+  auto P2BAR = [](float p){ return (isnan(p)||p<=50.0f) ? p : p/1000.0f; };
+
+  switch (f.id) {
+    case A_RPM: laneA.rpm = val; break;
+    case A_MAP: laneA.map = val; break;
+    case A_OILP: laneA.oilP = P2BAR(val); break;
+    case A_OILT: laneA.oilT = K2C(val); break;
+    case A_COOL: laneA.cool = K2C(val); break;
+    case A_MAT: laneA.mat = K2C(val); break;
+    case A_AMB_T: laneA.amb_t = K2C(val); break;
+    case A_AMB_P: laneA.amb_p = val; break;
+    case A_FUEL: laneA.fuel = val; break;
+    case A_TPS: laneA.tps = val; break;
+    case A_ECU_V: laneA.ecu_v = val; break;
+    case A_EGT1: laneA.egt[0] = K2C(val); break;
+    case A_EGT2: laneA.egt[1] = K2C(val); break;
+    case A_EGT3: laneA.egt[2] = K2C(val); break;
+    case A_EGT4: laneA.egt[3] = K2C(val); break;
+    case A_BOOST: laneA.boost = val; break;
+    case A_AIRFLOW: laneA.airflow = val; break;
+    case A_ENG_HRS: laneA.eng_hours = val; break;
+    case A_ECU_HRS: laneA.ecu_hours = val; break;
+    case B_RPM: laneB.rpm = val; break;
+    case B_MAP: laneB.map = val; break;
+    case B_OILP: laneB.oilP = P2BAR(val); break;
+    case B_OILT: laneB.oilT = K2C(val); break;
+    case B_COOL: laneB.cool = K2C(val); break;
+    case B_MAT: laneB.mat = K2C(val); break;
+    case B_AMB_T: laneB.amb_t = K2C(val); break;
+    case B_AMB_P: laneB.amb_p = val; break;
+    case B_FUEL: laneB.fuel = val; break;
+    case B_TPS: laneB.tps = val; break;
+    case B_ECU_V: laneB.ecu_v = val; break;
+    case B_EGT1: laneB.egt[0] = K2C(val); break;
+    case B_EGT2: laneB.egt[1] = K2C(val); break;
+    case B_EGT3: laneB.egt[2] = K2C(val); break;
+    case B_EGT4: laneB.egt[3] = K2C(val); break;
+    case B_BOOST: laneB.boost = val; break;
+    case B_AIRFLOW: laneB.airflow = val; break;
+    case B_ENG_HRS: laneB.eng_hours = val; break;
+    case B_ECU_HRS: laneB.ecu_hours = val; break;
+  }
+}
+
+// ---- WATCHDOG ----
+
+static void updateWatchdog() {
+  uint32_t now = millis();
+  if (!laneA.offline && (now - laneA.last_rx_ms) > LANE_TIMEOUT_MS) laneA.offline = true;
+  if (!laneB.offline && (now - laneB.last_rx_ms) > LANE_TIMEOUT_MS) laneB.offline = true;
+}
+
+// ---- COLOUR HELPERS ----
+
+static uint16_t colRPM(float v) {
+  if (isnan(v)) return COL_WHITE;
+  if (v<1500||v>5800) return COL_RED;
+  if (v<1800||v>5500) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colMAP(float v) {
+  if (isnan(v)) return COL_WHITE;
+  if (v>1150) return COL_RED;
+  if (v<200||v>1100) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colOilP(float b) {
+  if (isnan(b)) return COL_WHITE;
+  if (b<1.5f||b>7.0f) return COL_RED;
+  if (b<3.0f||b>5.0f) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colOilT(float c) {
+  if (isnan(c)) return COL_WHITE;
+  if (c>130) return COL_RED;
+  if (c<50||c>110) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colCool(float c) {
+  if (isnan(c)) return COL_WHITE;
+  if (c>120) return COL_RED;
+  if (c<50||c>110) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colMAT(float c) {
+  if (isnan(c)) return COL_WHITE;
+  if (c>65) return COL_RED;
+  if (c<-25||c>40) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colEGT(float c) {
+  if (isnan(c)) return COL_WHITE;
+  if (c>950) return COL_RED;
+  if (c>900) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colFuel(float l) {
+  if (isnan(l)) return COL_WHITE;
+  if (l>30) return COL_RED;
+  if (l>25) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colTPS(float p) {
+  if (isnan(p)) return COL_WHITE;
+  if (p>100) return COL_RED;
+  if (p<12) return COL_AMBER;
+  return COL_GREEN;
+}
+static uint16_t colECUv(float v) {
+  if (isnan(v)) return COL_WHITE;
+  if (v<10||v>15) return COL_RED;
+  if (v<12) return COL_AMBER;
+  return COL_GREEN;
+}
+
+static AlertLevel colToLevel(uint16_t c) {
+  if (c == COL_RED) return ALERT_CRITICAL;
+  if (c == COL_AMBER) return ALERT_WARNING;
+  return ALERT_NONE;
+}
+
+// ---- ALERT EVALUATION ----
+
+static void evaluateAlerts() {
+  clearAlerts();
+
+  if (laneA.offline) pushAlert(ALERT_CRITICAL, "LANE A OFFLINE");
+  if (laneB.offline) pushAlert(ALERT_CRITICAL, "LANE B OFFLINE");
+
+  auto chk = [&](uint16_t col, const char* lane, const char* name, const char* fmt, float v) {
+    AlertLevel lvl = colToLevel(col);
+    if (lvl == ALERT_NONE) return;
+    char vb[12]; snprintf(vb, sizeof(vb), fmt, v);
+    pushAlert(lvl, "%s %s: %s", lane, name, vb);
+  };
+
+  if (!laneA.offline) {
+    chk(colRPM(laneA.rpm),   "A","RPM",   "%.0f",    laneA.rpm);
+    chk(colOilP(laneA.oilP), "A","OilP",  "%.1fbar", laneA.oilP);
+    chk(colOilT(laneA.oilT), "A","OilT",  "%.0fC",   laneA.oilT);
+    chk(colCool(laneA.cool), "A","Cool",  "%.0fC",   laneA.cool);
+    chk(colMAP(laneA.map),   "A","MAP",   "%.0fhPa", laneA.map);
+    chk(colMAT(laneA.mat),   "A","MAT",   "%.0fC",   laneA.mat);
+    chk(colFuel(laneA.fuel), "A","Fuel",  "%.1fL/h", laneA.fuel);
+    chk(colTPS(laneA.tps),   "A","TPS",   "%.0f%%",  laneA.tps);
+    chk(colECUv(laneA.ecu_v),"A","ECU V", "%.1fV",   laneA.ecu_v);
+    for (uint8_t i=0;i<4;i++) {
+      const char* n=(i==0)?"EGT1":(i==1)?"EGT2":(i==2)?"EGT3":"EGT4";
+      chk(colEGT(laneA.egt[i]),"A",n,"%.0fC",laneA.egt[i]);
+    }
+  }
+
+  if (!laneB.offline) {
+    chk(colRPM(laneB.rpm),   "B","RPM",   "%.0f",    laneB.rpm);
+    chk(colOilP(laneB.oilP), "B","OilP",  "%.1fbar", laneB.oilP);
+    chk(colOilT(laneB.oilT), "B","OilT",  "%.0fC",   laneB.oilT);
+    chk(colCool(laneB.cool), "B","Cool",  "%.0fC",   laneB.cool);
+    chk(colMAP(laneB.map),   "B","MAP",   "%.0fhPa", laneB.map);
+    chk(colMAT(laneB.mat),   "B","MAT",   "%.0fC",   laneB.mat);
+    chk(colFuel(laneB.fuel), "B","Fuel",  "%.1fL/h", laneB.fuel);
+    chk(colTPS(laneB.tps),   "B","TPS",   "%.0f%%",  laneB.tps);
+    chk(colECUv(laneB.ecu_v),"B","ECU V", "%.1fV",   laneB.ecu_v);
+    for (uint8_t i=0;i<4;i++) {
+      const char* n=(i==0)?"EGT1":(i==1)?"EGT2":(i==2)?"EGT3":"EGT4";
+      chk(colEGT(laneB.egt[i]),"B",n,"%.0fC",laneB.egt[i]);
+    }
+  }
+
+  if (!laneA.offline && !laneB.offline) {
+    if (!isnan(laneA.rpm) && !isnan(laneB.rpm)) {
+      float delta = fabsf(laneA.rpm - laneB.rpm);
+      float higher = max(laneA.rpm, laneB.rpm);
+      if (higher>0 && (delta>DISC_RPM_ABS || (delta/higher*100.0f)>DISC_RPM_PCT))
+        pushAlert(ALERT_WARNING,"RPM MISMATCH A:%.0f B:%.0f",laneA.rpm,laneB.rpm);
+    }
+    if (!isnan(laneA.map) && !isnan(laneB.map)) {
+      if (fabsf(laneA.map - laneB.map) > DISC_MAP_ABS)
+        pushAlert(ALERT_WARNING,"MAP MISMATCH A:%.0f B:%.0f",laneA.map,laneB.map);
+    }
+  }
+
+  auto chkDev = [&](uint32_t bits, const char* lane, uint8_t bit, AlertLevel lvl, const char* name) {
+    if (bits & (1u << bit)) pushAlert(lvl, "%s %s", lane, name);
+  };
+  auto chkSens = [&](uint32_t bits, const char* lane, uint8_t bit, AlertLevel lvl, const char* name) {
+    if (bits & (1u << bit)) pushAlert(lvl, "%s Sensor: %s", lane, name);
+  };
+
+  chkDev(laneA.dev_a_bits,"A",D_ENGINE_STALL,   ALERT_CRITICAL,"Engine Stall");
+  chkDev(laneA.dev_a_bits,"A",D_DRIVER_IGN_INJ, ALERT_CRITICAL,"Ign/Inj Driver");
+  chkDev(laneA.dev_a_bits,"A",D_IGN_CYL_1_2,    ALERT_CRITICAL,"Ign Cyl 1/2");
+  chkDev(laneA.dev_a_bits,"A",D_IGN_CYL_3_4,    ALERT_CRITICAL,"Ign Cyl 3/4");
+  chkDev(laneA.dev_a_bits,"A",D_INJ_CYL_1_GRP1, ALERT_CRITICAL,"Inj Cyl 1 G1");
+  chkDev(laneA.dev_a_bits,"A",D_INJ_CYL_2_GRP1, ALERT_CRITICAL,"Inj Cyl 2 G1");
+  chkDev(laneA.dev_a_bits,"A",D_INJ_CYL_3_GRP1, ALERT_CRITICAL,"Inj Cyl 3 G1");
+  chkDev(laneA.dev_a_bits,"A",D_INJ_CYL_4_GRP1, ALERT_CRITICAL,"Inj Cyl 4 G1");
+  chkDev(laneA.dev_a_bits,"A",D_GENERATOR_FAIL,  ALERT_CRITICAL,"Generator Fail");
+  chkDev(laneA.dev_a_bits,"A",D_INTERLANE_FAIL,  ALERT_CRITICAL,"Interlane Comm");
+  chkDev(laneA.dev_a_bits,"A",D_FLASH_CRC,       ALERT_CRITICAL,"Flash CRC");
+  chkDev(laneA.dev_a_bits,"A",D_SPEED_LIMITING,  ALERT_WARNING, "Speed Limiting");
+  chkDev(laneA.dev_a_bits,"A",D_NO_DATA_OPP_LANE,ALERT_WARNING, "No Data Opp Lane");
+  chkDev(laneA.dev_a_bits,"A",D_WASTEGATE_PCV,   ALERT_WARNING, "Wastegate PCV");
+  chkDev(laneA.dev_a_bits,"A",D_BOOST_RELIEF_PCV,ALERT_WARNING, "Boost Relief PCV");
+  chkDev(laneA.dev_a_bits,"A",D_RESET_OCCURRED,  ALERT_INFO,    "Reset Occurred");
+  chkDev(laneA.dev_a_bits,"A",D_INTERNAL_FLASH,  ALERT_WARNING, "Internal Flash");
+  chkDev(laneA.dev_a_bits,"A",D_DISP_CAN_BUS,    ALERT_WARNING, "Disp CAN Bus");
+  chkDev(laneA.dev_a_bits,"A",D_MAINT_CAN_BUS,   ALERT_WARNING, "Maint CAN Bus");
+
+  chkDev(laneB.dev_b_bits,"B",D_ENGINE_STALL,   ALERT_CRITICAL,"Engine Stall");
+  chkDev(laneB.dev_b_bits,"B",D_DRIVER_IGN_INJ, ALERT_CRITICAL,"Ign/Inj Driver");
+  chkDev(laneB.dev_b_bits,"B",D_IGN_CYL_1_2,    ALERT_CRITICAL,"Ign Cyl 1/2");
+  chkDev(laneB.dev_b_bits,"B",D_IGN_CYL_3_4,    ALERT_CRITICAL,"Ign Cyl 3/4");
+  chkDev(laneB.dev_b_bits,"B",D_INJ_CYL_1_GRP1, ALERT_CRITICAL,"Inj Cyl 1 G1");
+  chkDev(laneB.dev_b_bits,"B",D_INJ_CYL_2_GRP1, ALERT_CRITICAL,"Inj Cyl 2 G1");
+  chkDev(laneB.dev_b_bits,"B",D_INJ_CYL_3_GRP1, ALERT_CRITICAL,"Inj Cyl 3 G1");
+  chkDev(laneB.dev_b_bits,"B",D_INJ_CYL_4_GRP1, ALERT_CRITICAL,"Inj Cyl 4 G1");
+  chkDev(laneB.dev_b_bits,"B",D_GENERATOR_FAIL,  ALERT_CRITICAL,"Generator Fail");
+  chkDev(laneB.dev_b_bits,"B",D_INTERLANE_FAIL,  ALERT_CRITICAL,"Interlane Comm");
+  chkDev(laneB.dev_b_bits,"B",D_FLASH_CRC,       ALERT_CRITICAL,"Flash CRC");
+  chkDev(laneB.dev_b_bits,"B",D_SPEED_LIMITING,  ALERT_WARNING, "Speed Limiting");
+  chkDev(laneB.dev_b_bits,"B",D_NO_DATA_OPP_LANE,ALERT_WARNING, "No Data Opp Lane");
+  chkDev(laneB.dev_b_bits,"B",D_WASTEGATE_PCV,   ALERT_WARNING, "Wastegate PCV");
+  chkDev(laneB.dev_b_bits,"B",D_BOOST_RELIEF_PCV,ALERT_WARNING, "Boost Relief PCV");
+  chkDev(laneB.dev_b_bits,"B",D_RESET_OCCURRED,  ALERT_INFO,    "Reset Occurred");
+  chkDev(laneB.dev_b_bits,"B",D_INTERNAL_FLASH,  ALERT_WARNING, "Internal Flash");
+  chkDev(laneB.dev_b_bits,"B",D_DISP_CAN_BUS,    ALERT_WARNING, "Disp CAN Bus");
+  chkDev(laneB.dev_b_bits,"B",D_MAINT_CAN_BUS,   ALERT_WARNING, "Maint CAN Bus");
+
+  chkSens(laneA.sens_a_bits,"A",S_MAP,          ALERT_CRITICAL,"MAP");
+  chkSens(laneA.sens_a_bits,"A",S_MAT,          ALERT_WARNING, "MAT");
+  chkSens(laneA.sens_a_bits,"A",S_CRANK_FAULT_1,ALERT_CRITICAL,"Crank 1");
+  chkSens(laneA.sens_a_bits,"A",S_CRANK_FAULT_2,ALERT_CRITICAL,"Crank 2");
+  chkSens(laneA.sens_a_bits,"A",S_BUS_VOLT,     ALERT_WARNING, "Bus Voltage");
+  chkSens(laneA.sens_a_bits,"A",S_ECU_CURR,     ALERT_WARNING, "ECU Current");
+  chkSens(laneA.sens_a_bits,"A",S_BOOST_PRESS,  ALERT_WARNING, "Boost Press");
+  chkSens(laneA.sens_a_bits,"A",SA_COOLANT_TEMP,ALERT_WARNING, "Coolant Temp");
+  chkSens(laneA.sens_a_bits,"A",SA_EGT_1,       ALERT_WARNING, "EGT 1");
+  chkSens(laneA.sens_a_bits,"A",SA_EGT_2,       ALERT_WARNING, "EGT 2");
+  chkSens(laneA.sens_a_bits,"A",SA_EGT_3,       ALERT_WARNING, "EGT 3");
+  chkSens(laneA.sens_a_bits,"A",SA_EGT_4,       ALERT_WARNING, "EGT 4");
+  chkSens(laneA.sens_a_bits,"A",SA_THROTTLE_POS,ALERT_WARNING, "Throttle Pos");
+  chkSens(laneA.sens_a_bits,"A",SA_KNOCK,       ALERT_WARNING, "Knock Sensor");
+
+  chkSens(laneB.sens_b_bits,"B",S_MAP,          ALERT_CRITICAL,"MAP");
+  chkSens(laneB.sens_b_bits,"B",S_MAT,          ALERT_WARNING, "MAT");
+  chkSens(laneB.sens_b_bits,"B",S_CRANK_FAULT_1,ALERT_CRITICAL,"Crank 1");
+  chkSens(laneB.sens_b_bits,"B",S_CRANK_FAULT_2,ALERT_CRITICAL,"Crank 2");
+  chkSens(laneB.sens_b_bits,"B",S_BUS_VOLT,     ALERT_WARNING, "Bus Voltage");
+  chkSens(laneB.sens_b_bits,"B",S_ECU_CURR,     ALERT_WARNING, "ECU Current");
+  chkSens(laneB.sens_b_bits,"B",SB_OIL_PRESS,   ALERT_WARNING, "Oil Pressure");
+  chkSens(laneB.sens_b_bits,"B",SB_OIL_TEMP,    ALERT_WARNING, "Oil Temperature");
+  chkSens(laneB.sens_b_bits,"B",SB_DRIVE_VOLT_1,ALERT_WARNING, "Drive Volt 1");
+}
+
+// ---- UI HELPERS ----
+
+static void printValC(uint8_t x, uint8_t y, uint16_t col, const char* fmt, float v) {
+  char buf[20];
+  tft.fillRect(x, y, VAL_W, 12, COL_BLACK);
+  tft.setCursor(x, y);
+  tft.setTextSize(1);
+  tft.setTextColor(col, COL_BLACK);
+  if (isnan(v)) tft.print("  --");
+  else { snprintf(buf, sizeof(buf), fmt, v); tft.print(buf); }
+}
+
+static void printValOffline(uint8_t x, uint8_t y, uint16_t col, const char* fmt, float v, bool offline) {
+  if (offline) {
+    tft.fillRect(x, y, VAL_W, 12, COL_BLACK);
+    tft.setCursor(x, y);
+    tft.setTextSize(1);
+    tft.setTextColor(COL_RED, COL_BLACK);
+    tft.print(" ---");
+  } else {
+    printValC(x, y, col, fmt, v);
+  }
+}
+
+static void drawHeader(const char* title) {
+  tft.fillRect(0, 0, 240, 18, COL_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_WHITE, COL_BLACK);
+  tft.setCursor(40, 4);
+  tft.print(title);
+  tft.drawFastHLine(0, 16, 240, COL_WHITE);
+}
+
+// ---- BANNER (fixed, no blink) ----
+
+static void drawBanner() {
+  AlertLevel top = topAlertLevel();
+  uint16_t bg = COL_BLACK;
+  uint16_t fg = COL_GREEN;
+  char txt[40] = "OK";
+
+  if (top == ALERT_CRITICAL) {
+    bg = COL_RED;
+    fg = COL_WHITE;
+    for (uint8_t i = 0; i < g_alertCount; ++i) {
+      if (g_alerts[i].level == ALERT_CRITICAL) {
+        snprintf(txt, sizeof(txt), "!! %s", g_alerts[i].msg);
+        break;
+      }
+    }
+  } else if (top == ALERT_WARNING) {
+    bg = COL_AMBER;
+    fg = COL_BLACK;
+    for (uint8_t i = 0; i < g_alertCount; ++i) {
+      if (g_alerts[i].level == ALERT_WARNING) {
+        snprintf(txt, sizeof(txt), "! %s", g_alerts[i].msg);
+        break;
+      }
+    }
+  }
+
+  tft.fillRect(0, BANNER_Y, 240, BANNER_H, bg);
+  tft.setTextSize(1);
+  tft.setTextColor(fg, bg);
+  tft.setCursor(4, BANNER_Y + 7);
+  tft.print(txt);
+}
+
+// ---- VIEW 0: MAIN ----
+
+static void drawMainStatic() {
+  tft.fillScreen(COL_BLACK);
+  drawHeader("ROTAX i-SERIES PILOT DISP");
+  tft.setTextSize(2);
+  tft.setTextColor(COL_GREEN, COL_BLACK);
+  tft.setCursor(14, 22); tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, COL_BLACK);
+  tft.setCursor(134, 22); tft.print("LANE B");
+  tft.drawFastVLine(120, 20, 200, COL_WHITE);
+  tft.drawFastHLine(0, 42, 240, COL_WHITE);
+  static const char* labels[] = {"RPM","MAP","OilP","OilT","Cool","MAT","FF","TPS"};
+  tft.setTextSize(1);
+  tft.setTextColor(COL_DIM, COL_BLACK);
+  for (uint8_t i = 0; i < 8; ++i) {
+    tft.setCursor(2,   50 + i*20); tft.print(labels[i]);
+    tft.setCursor(122, 50 + i*20); tft.print(labels[i]);
+  }
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawMainLane(uint8_t xVal, const LaneState& s) {
+  bool off = s.offline;
+  printValOffline(xVal, 50,  colRPM(s.rpm),  "%5.0f",   s.rpm,  off);
+  printValOffline(xVal, 70,  colMAP(s.map),  "%4.0fhPa",s.map,  off);
+  printValOffline(xVal, 90,  colOilP(s.oilP),"%3.1fbar", s.oilP, off);
+  printValOffline(xVal, 110, colOilT(s.oilT),"%3.0fC",   s.oilT, off);
+  printValOffline(xVal, 130, colCool(s.cool),"%3.0fC",   s.cool, off);
+  printValOffline(xVal, 150, colMAT(s.mat),  "%3.0fC",   s.mat,  off);
+  printValOffline(xVal, 170, colFuel(s.fuel),"%3.1fL/h", s.fuel, off);
+  printValOffline(xVal, 190, colTPS(s.tps),  "%3.0f%%",  s.tps,  off);
+}
+
+// ---- VIEW 1: EGT / AUXILIARY ----
+
+static void drawEgtStatic() {
+  tft.fillScreen(COL_BLACK);
+  drawHeader("EGT  /  AUXILIARY");
+  tft.setTextSize(1);
+  tft.setTextColor(COL_GREEN, COL_BLACK);
+  tft.setCursor(2, 22); tft.print("LANE A");
+  tft.setTextColor(ST77XX_MAGENTA, COL_BLACK);
+  tft.setCursor(122, 22); tft.print("LANE B");
+  tft.drawFastVLine(120, 20, 200, COL_WHITE);
+  tft.drawFastHLine(0, 32, 240, COL_WHITE);
+  static const char* labels[] = {"EGT1","EGT2","EGT3","EGT4","Amb P","Amb T","ECU V","EngHr"};
+  tft.setTextColor(COL_DIM, COL_BLACK);
+  for (uint8_t i = 0; i < 8; ++i) {
+    tft.setCursor(2,   38 + i*20); tft.print(labels[i]);
+    tft.setCursor(122, 38 + i*20); tft.print(labels[i]);
+  }
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawEgtLane(uint8_t xVal, const LaneState& s) {
+  bool off = s.offline;
+  printValOffline(xVal, 38,  colEGT(s.egt[0]),"%4.0fC",   s.egt[0],    off);
+  printValOffline(xVal, 58,  colEGT(s.egt[1]),"%4.0fC",   s.egt[1],    off);
+  printValOffline(xVal, 78,  colEGT(s.egt[2]),"%4.0fC",   s.egt[2],    off);
+  printValOffline(xVal, 98,  colEGT(s.egt[3]),"%4.0fC",   s.egt[3],    off);
+  printValOffline(xVal, 118, COL_WHITE,        "%4.0fhPa", s.amb_p,     off);
+  printValOffline(xVal, 138, COL_WHITE,        "%4.0fC",   s.amb_t,     off);
+  printValOffline(xVal, 158, colECUv(s.ecu_v), "%4.1fV",   s.ecu_v,     off);
+  printValOffline(xVal, 178, COL_WHITE,        "%5.1fh",   s.eng_hours, off);
+}
+
+// ---- VIEW 2: FAULTS ----
+
+static inline bool    estLaneInControl(uint32_t b){ return  b        & 0x1; }
+static inline bool    estEcoMode(uint32_t b)      { return (b >> 1)  & 0x1; }
+static inline uint8_t estWarnLamp(uint32_t b)     { return (b >> 4)  & 0x3; }
+static inline uint8_t estEtpuState(uint32_t b)    { return (b >> 20) & 0xF; }
+
+static const char* etpuStr(uint8_t v) {
+  switch(v){case 1:return"STALL";case 2:return"GAP";case 3:return"HALF";case 4:return"FULL";default:return"-";}
+}
+static const char* warnLampStr(uint8_t v) {
+  switch(v){case 1:return"FLASH";case 2:return"ON";default:return"OFF";}
+}
+
+static void drawFaultsStatic() {
+  tft.fillScreen(COL_BLACK);
+  drawHeader("ECU STATUS / FAULTS");
+  tft.drawFastHLine(0, 220, 240, COL_WHITE);
+}
+
+static void drawFaults() {
+  tft.fillRect(0, 18, 240, 180, COL_BLACK);
+
+  auto laneSummary = [&](uint8_t y, const char* tag, const LaneState& s, uint16_t tagCol) {
+    char buf[40];
+    tft.setTextSize(1);
+    tft.setTextColor(tagCol, COL_BLACK);
+    tft.setCursor(2, y); tft.print(tag);
+    if (s.offline) {
+      tft.setTextColor(COL_RED, COL_BLACK);
+      tft.setCursor(45, y); tft.print("** LANE OFFLINE **");
+    } else {
+      tft.setTextColor(COL_WHITE, COL_BLACK);
+      snprintf(buf, sizeof(buf), "ETPU:%-5s WL:%-5s %s%s",
+        etpuStr(estEtpuState(s.eng_status)),
+        warnLampStr(estWarnLamp(s.eng_status)),
+        estLaneInControl(s.eng_status) ? "CTRL " : "STBY ",
+        estEcoMode(s.eng_status) ? "ECO" : "PWR");
+      tft.setCursor(45, y); tft.print(buf);
+    }
+  };
+
+  laneSummary(22, "A:", laneA, COL_GREEN);
+  laneSummary(34, "B:", laneB, ST77XX_MAGENTA);
+  tft.drawFastHLine(0, 46, 240, COL_DIM);
+
+  uint8_t row = 0;
+  for (uint8_t i = 0; i < g_alertCount && row < 12; ++i) {
+    const Alert& a = g_alerts[i];
+    uint16_t col = (a.level == ALERT_CRITICAL) ? COL_RED
+                 : (a.level == ALERT_WARNING)  ? COL_AMBER
+                                               : COL_WHITE;
+    tft.setTextColor(col, COL_BLACK);
+    tft.setTextSize(1);
+    tft.setCursor(2, 52 + row * 12);
+    tft.print(a.msg);
+    row++;
+  }
+
+  if (row == 0) {
+    tft.setTextColor(COL_GREEN, COL_BLACK);
+    tft.setCursor(2, 60);
+    tft.print("No active faults");
+  }
+}
+
+// ---- FOOTER ----
+
+static void drawFooter() {
+  char buf[44];
+  tft.fillRect(0, 224, 240, 16, COL_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_DIM, COL_BLACK);
+  tft.setCursor(2, 226);
+  const char* view = (s_view==0)?"MAIN":(s_view==1)?"EGT/AUX":"FAULTS";
+  snprintf(buf, sizeof(buf), "%-7s RX A:%lu B:%lu DRP:%lu/%lu",
+    view,
+    (unsigned long)laneA.rx_count, (unsigned long)laneB.rx_count,
+    (unsigned long)laneA.drop_count, (unsigned long)laneB.drop_count);
+  tft.print(buf);
+}
+
+static void redrawStatic() {
+  switch (s_view) {
+    case 0: drawMainStatic();   break;
+    case 1: drawEgtStatic();    break;
+    case 2: drawFaultsStatic(); break;
+  }
+}
+
+// ---- SETUP & LOOP ----
+
+void setup() {
+  pinMode(CAN_STBY, OUTPUT); digitalWrite(CAN_STBY, LOW);
+  pinMode(LCD_BL,   OUTPUT); digitalWrite(LCD_BL,   HIGH);
+  Serial.begin(115200);
+
+  tft.init(240, 240);
+  tft.setRotation(2);
+  redrawStatic();
+
+  can1.begin();
+  can1.setBaudRate(125000);
+  can1.setMaxMB(16);
+  can1.enableFIFO();
+  can1.enableFIFOInterrupt();
+  can1.onReceive(onRxA);
+
+  can2.begin();
+  can2.setBaudRate(125000);
+  can2.setMaxMB(16);
+  can2.enableFIFO();
+  can2.enableFIFOInterrupt();
+  can2.onReceive(onRxB);
+}
+
+void loop() {
+  can1.events();
+  can2.events();
+
+  TaggedFrame f;
+  while (dequeue(f)) parseFrame(f);
+
+  updateWatchdog();
+  evaluateAlerts();
+
+  static uint32_t lastFlip = 0;
+  uint32_t now = millis();
+  if (now - lastFlip >= 8000) {
+    lastFlip = now;
+    s_view = (s_view + 1) % 3;
+    redrawStatic();
+  }
+
+  static uint32_t lastDraw = 0;
+  if (now - lastDraw >= 200) {
+    lastDraw = now;
+    switch (s_view) {
+      case 0:
+        drawMainLane(VAL_A, laneA);
+        drawMainLane(VAL_B, laneB);
+        break;
+      case 1:
+        drawEgtLane(VAL_A, laneA);
+        drawEgtLane(VAL_B, laneB);
+        break;
+      case 2:
+        drawFaults();
+        break;
+    }
+    drawBanner();
+    drawFooter();
+  }
+}
 
 
 
